@@ -3,6 +3,7 @@
 //   GET /            사람이 보는 상태 화면
 //   GET /health      기계가 보는 상태(JSON)
 //   GET /highlights  최근 하이라이트(JSON) — ?member=tabi&limit=10&since=2026-12-14
+//   GET /live-stats  방송 중인 멤버의 지금 채팅 화력(JSON) — ?member=tabi
 
 import http from "node:http";
 import { findMember } from "./members.js";
@@ -94,6 +95,18 @@ function highlightsBody(ctx, url) {
   return { ok: true, member: member ? member.id : "", count: sessions.length, sessions };
 }
 
+function liveStatsBody(ctx, url) {
+  const memberParam = String(url.searchParams.get("member") || "").trim();
+  const stats = ctx.collector.liveStats();
+  if (!memberParam) return { status: 200, body: stats };
+
+  const member = findMember(memberParam);
+  if (!member) return { status: 400, body: { ok: false, error: "unknown_member", member: memberParam } };
+
+  const members = stats.members.filter((row) => row.member === member.id);
+  return { status: 200, body: { ...stats, member: member.id, liveCount: members.length, members } };
+}
+
 function pageBody(ctx) {
   const body = healthBody(ctx);
   const recent = ctx.store
@@ -180,7 +193,7 @@ function pageBody(ctx) {
   <h2>최근 하이라이트</h2>
   <table><thead><tr><th>멤버</th><th>방송</th><th>시작</th><th class="num">길이</th><th>피크</th></tr></thead><tbody>${recentRows}</tbody></table>
   <footer>마지막 확인 ${body.collector.lastPollAt ? escapeHtml(kstDateTime(body.collector.lastPollAt)) : "아직"} ·
-  가동 ${humanDuration(body.uptimeSec) || "0초"} · <a href="/health">상태 JSON</a> · <a href="/highlights">하이라이트 JSON</a></footer>
+  가동 ${humanDuration(body.uptimeSec) || "0초"} · <a href="/health">상태 JSON</a> · <a href="/live-stats">실시간 화력 JSON</a> · <a href="/highlights">하이라이트 JSON</a></footer>
 </main>
 </body>
 </html>`;
@@ -202,6 +215,10 @@ export function handleRequest(req, res, ctx) {
 
   if (path === "/health") return json(res, 200, healthBody(ctx));
   if (path === "/highlights") return json(res, 200, highlightsBody(ctx, url));
+  if (path === "/live-stats") {
+    const result = liveStatsBody(ctx, url);
+    return json(res, result.status, result.body);
+  }
   if (path === "/" || path === "/status") {
     const html = pageBody(ctx);
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });

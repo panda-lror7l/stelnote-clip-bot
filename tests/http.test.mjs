@@ -29,6 +29,37 @@ function setup() {
       lastPollError: "",
     }),
     liveMembers: () => [{ id: "tabi", name: "아라하시 타비", title: "테스트 방송", viewers: 321 }],
+    liveStats: () => ({
+      ok: true,
+      updatedAt: "2026-12-14T12:00:00.000Z",
+      monitored: 15,
+      liveCount: 1,
+      windowSec: 10,
+      sampleSec: 60,
+      members: [
+        {
+          member: "tabi",
+          name: "아라하시 타비",
+          color: "#a9e5ff",
+          title: "테스트 방송",
+          category: "talk",
+          viewers: 321,
+          chatPerMin: 74,
+          baselinePerMin: 30,
+          ratio: 2.5,
+          laughShare: 0.4,
+          donations: 1,
+          donationAmount: 0,
+          peaks: 1,
+          fireIndex: 62,
+          sampleSec: 60,
+          windows: 6,
+          startedAt: "2026-12-14T11:00:00.000Z",
+          durationMin: 60,
+          url: "https://chzzk.naver.com/live/a6c4ddb09cdb160478996007bff35296",
+        },
+      ],
+    }),
   };
 
   const ctx = {
@@ -84,6 +115,34 @@ test("GET /highlights — 시점 링크가 담긴다", async () => {
   });
 });
 
+test("GET /live-stats — 지금 채팅 화력", async () => {
+  await withServer(async ({ base }) => {
+    const res = await fetch(`${base}/live-stats`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /application\/json/);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.monitored, 15);
+    assert.equal(body.liveCount, 1);
+    assert.equal(body.sampleSec, 60);
+    assert.equal(body.members[0].member, "tabi");
+    assert.equal(body.members[0].chatPerMin, 74);
+    assert.equal(body.members[0].ratio, 2.5);
+
+    const none = await (await fetch(`${base}/live-stats?member=nana`)).json();
+    assert.equal(none.liveCount, 0);
+    assert.deepEqual(none.members, []);
+    assert.equal(none.member, "nana");
+
+    const byName = await (await fetch(`${base}/live-stats?member=${encodeURIComponent("아라하시 타비")}`)).json();
+    assert.equal(byName.liveCount, 1);
+
+    const unknown = await fetch(`${base}/live-stats?member=nobody`);
+    assert.equal(unknown.status, 400);
+    assert.equal((await unknown.json()).error, "unknown_member");
+  });
+});
+
 test("GET / — 사람이 보는 화면", async () => {
   await withServer(async ({ base }) => {
     const res = await fetch(`${base}/`);
@@ -93,6 +152,7 @@ test("GET / — 사람이 보는 화면", async () => {
     assert.match(html, /스텔노트 클립봇/);
     assert.match(html, /아라하시 타비/);
     assert.match(html, /16540256\?currentTime=2530/);
+    assert.match(html, /\/live-stats/);
   });
 });
 

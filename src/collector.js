@@ -8,6 +8,7 @@
 import { fetchLiveStatus, fetchChatAccessToken } from "./chzzk.js";
 import { openChat } from "./chat.js";
 import { createSpikeDetector, isLaugh, isQuestion, FIRE_DEFAULTS } from "./fire.js";
+import { buildLiveStats, liveRow, MAX_WINDOWS } from "./livestats.js";
 
 export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
@@ -41,6 +42,7 @@ export function createCollector({
       timer: null,
       detector: null,
       bucket: null,
+      stats: { windows: [], startedAt: 0 },
       retryAt: 0,
       connecting: false,
       lastError: "",
@@ -70,6 +72,7 @@ export function createCollector({
     }
     state.detector = null;
     state.bucket = null;
+    state.stats = { windows: [], startedAt: 0 };
   }
 
   /** 방송이 끝났거나 새 방송으로 바뀌었을 때 — 세션을 닫는다. */
@@ -97,6 +100,10 @@ export function createCollector({
     if (!state.session || !state.detector) return null;
     const bucket = takeBucket(state);
     const at = now();
+    if (state.stats) {
+      state.stats.windows.push({ at, ...bucket });
+      if (state.stats.windows.length > MAX_WINDOWS) state.stats.windows.splice(0, state.stats.windows.length - MAX_WINDOWS);
+    }
     const peak = state.detector.push({ at, ...bucket });
     if (!peak) return null;
     const saved = store.addPeak(state.session.id, peak);
@@ -136,6 +143,7 @@ export function createCollector({
       state.session = session;
       state.detector = createSpikeDetector(fireOptions);
       state.bucket = emptyBucket();
+      state.stats = { windows: [], startedAt: now() };
       state.lastError = "";
 
       state.socket = openChatImpl({
@@ -257,6 +265,26 @@ export function createCollector({
       }));
   }
 
+  /** /live-stats — 방송 중인 멤버의 지금 채팅 화력. 숫자만 세므로 감시 루프에 부담이 없다. */
+  function liveStats(at = now()) {
+    const rows = [];
+    for (const state of states.values()) {
+      if (!state.session) continue;
+      rows.push(
+        liveRow({
+          member: state.member,
+          live: state.live,
+          session: state.session,
+          peaks: state.detector ? state.detector.state().peaks : 0,
+          windows: state.stats ? state.stats.windows : [],
+          now: at,
+          windowSec,
+        })
+      );
+    }
+    return buildLiveStats({ rows, monitored: members.length, now: at, windowSec });
+  }
+
   function status() {
     return {
       running: !stopped,
@@ -290,6 +318,7 @@ export function createCollector({
     tick,
     status,
     liveMembers,
+    liveStats,
     flushMember,
     states,
     config: { pollMs, windowSec, fireOptions },

@@ -5,6 +5,7 @@
 - 방송 중인 멤버의 채팅만 읽어 **화력(채팅량·ㅋ·?·후원)** 을 10초 단위로 셉니다.
 - 방송이 끝나고 다시보기가 올라오면 **하이라이트 TOP 5** 를 `?currentTime=` 링크로 보냅니다.
 - 서버마다 **전체 멤버 또는 원하는 멤버**만 골라 받을 수 있고, **방송 끝나면 바로** / **아침에 한 번** 을 고를 수 있습니다.
+- 지금 방송 중인 멤버의 분당 채팅 수·평소 대비 배수·화력 지수를 `/live-stats` JSON으로도 내보냅니다.
 - 디스코드 토큰이 없어도 **수집·다시보기 연결·상태 서버**는 그대로 돌아갑니다.
 
 공식 도구가 아닙니다. 팬이 개인적으로 만든 비공식 봇이고, 치지직 공개 경로만 사용합니다.
@@ -54,6 +55,31 @@
 - `GET /` — 사람이 보는 상태 화면(방송 중 목록·최근 하이라이트)
 - `GET /health` — 메모리·감시 인원·마지막 확인·저장 현황(JSON)
 - `GET /highlights?member=tabi&limit=10&since=2026-12-14` — 최근 하이라이트(JSON)
+- `GET /live-stats?member=tabi` — 지금 방송 중인 멤버의 채팅 화력(JSON)
+
+### `GET /live-stats`
+
+지금 방송 중인 멤버만, 지금 이 순간의 숫자로 돌려줍니다. 아무도 방송하지 않으면 `liveCount: 0`, `members: []` 입니다.
+
+| 필드 | 설명 |
+| --- | --- |
+| `monitored` | 감시 중인 멤버 수(보통 15) |
+| `liveCount` | 방송 중인 멤버 수 |
+| `updatedAt` | 이 숫자를 만든 시각(ISO) |
+| `sampleSec` | 채팅을 센 구간(60초). 방금 붙었으면 그보다 짧습니다 |
+| `members[].chatPerMin` | 최근 1분 채팅을 분당으로 환산한 값 |
+| `members[].baselinePerMin` | 그 앞 2분의 평소 채팅을 분당으로 환산한 값 |
+| `members[].ratio` | 지금이 평소의 몇 배인지 |
+| `members[].laughShare` | 최근 1분 채팅 중 ㅋ·ㅎ·ㅠ 등이 들어간 비율(0~1) |
+| `members[].donations` | 최근 1분 후원 건수 |
+| `members[].fireIndex` | 화력 지수 0~100 |
+| `members[].peaks` | 이 방송에서 잡힌 하이라이트 후보 수 |
+
+화력 지수는 **평소 대비 3배(45점)·분당 150건(35점)·ㅋㅋ 비율 50%(12점)·후원 3건(8점)** 이면 100 이 되도록 담았습니다. 방송을 켠 지 1분이 안 됐으면 평소값이 없어서 채팅량만으로 셉니다.
+
+```bash
+curl -s http://127.0.0.1:7042/live-stats | head -40
+```
 
 ## 환경변수
 
@@ -101,12 +127,13 @@ src/
   chat.js           치지직 채팅 웹소켓(읽기 전용)
   chzzk.js          치지직 공개 API와 다시보기 시점 주소
   fire.js           10초 칸 화력 감지(순수 함수)
+  livestats.js      지금 방송 중인 멤버의 분당 채팅·화력 지수(순수 함수)
   backfill.js       끝난 방송 ↔ 다시보기 매칭
   notify.js         디스코드 임베드·아침 요약
   commands.js       슬래시 커맨드 정의·응답
   discord.js        봇 로그인·명령어 등록
   store.js          JSON 저장소
-  http.js           /, /health, /highlights
+  http.js           /, /health, /highlights, /live-stats
 tests/              node:test 단위 테스트
 scripts/            실제 응답으로 확인하는 점검 스크립트
 ```
