@@ -1,0 +1,150 @@
+// 실행 진입점.
+//  ① 15명 방송 상태 감시 + 방송 중인 멤버만 채팅 수집 (collector)
+//  ② 끝난 방송에 다시보기 붙이기 (backfill)
+//  ③ DISCORD_TOKEN 이 있으면 디스코드 봇도 함께 (없으면 ①·②·HTTP 만 돈다)
+//  ④ 상태 서버 (http)
+
+import { createConfig } from "./config.js";
+import { createStore } from "./store.js";
+import { createCollector } from "./collector.js";
+import { createHttpServer } from "./http.js";
+import { runBackfill } from "./backfill.js";
+import { notifySession, runDigestForGuild } from "./notify.js";
+import { startDiscordBot } from "./discord.js";
+import { kstDate, kstHour } from "./util.js";
+
+const log = (...args) => console.log(new Date().toISOString(), ...args);
+const config = createConfig();
+const store = createStore({ dir: config.dataDir, log });
+const collector = createCollector({ store, config, log });
+
+const startedAt = Date.now();
+let client = null;
+
+const ctx = {
+  store,
+  collector,
+  config,
+  startedAt,
+  log,
+  discordReady: () => Boolean(client && client.isReady && client.isReady()),
+};
+
+const server = createHttpServer(ctx);
+server.on("error", (error) => log(`[http] 서버 오류 — ${error && error.message ? error.message : error}`));
+server.listen(config.port, config.host, () => {
+  log(`[http] 상태 서버 — http://${config.host}:${config.port}`);
+});
+
+log(
+  `[clip] 데이터 폴더 ${store.dir} · 감시 ${config.members.length}명 · ${Math.round(config.pollMs / 1000)}초마다 확인`
+);
+collector.start();
+
+let backfilling = false;
+async function backfillTick() {
+  if (backfilling) return;
+  backfilling = true;
+  try {
+    const result = await runBackfill({ store, log });
+    if (result.filled.length) {
+      log(`[clip] 다시보기 연결 ${result.filled.length}건`);
+      if (client) {
+        for (const item of result.filled) {
+          const sent = await notifySession({ client, store, session: item.session, top: config.topPeaks, log });
+          if (sent) log(`[clip] 하이라이트 전송 ${item.session.memberName} → ${sent}곳`);
+        }
+      }
+    }
+  } catch (error) {
+    log(`[clip] 다시보기 정리 중 오류 — ${error && error.message ? error.message : error}`);
+  } finally {
+    backfilling = false;
+  }
+}
+
+setTimeout(backfillTick, 30 * 1000);
+const backfillTimer = setInterval(backfillTick, config.backfillEveryMs);
+if (typeof backfillTimer.unref === "function") backfillTimer.unref();
+
+let digestRunning = false;
+async function digestTick() {
+  if (!client || digestRunning) return;
+  const now = Date.now();
+  if (kstHour(now) < config.digestHour) return;
+  const today = kstDate(now);
+  digestRunning = true;
+  try {
+    for (const guild of store.guilds()) {
+      if (guild.mode !== "morning" && guild.mode !== "both") continue;
+      if (guild.digestDate === today) continue;
+      const sent = await runDigestForGuild({ client, store, guild, now, top: 3, log });
+      log(`[clip] 아침 요약 — ${guild.id} · ${sent}건`);
+    }
+  } catch (error) {
+    log(`[clip] 아침 요약 중 오류 — ${error && error.message ? error.message : error}`);
+  } finally {
+    digestRunning = false;
+  }
+}
+
+const digestTimer = setInterval(digestTick, 60 * 1000);
+if (typeof digestTimer.unref === "function") digestTimer.unref();
+
+const beatTimer = setInterval(() => {
+  const memory = process.memoryUsage();
+  const status = collector.status();
+  log(
+    `[clip] 살아 있음 · 방송 ${status.live.length}명 · 저장된 방송 ${store.stats().sessions}개 · 메모리 ${(
+      memory.rss / 1048576
+    ).toFixed(1)}MB`
+  );
+}, 10 * 60 * 1000);
+if (typeof beatTimer.unref === "function") beatTimer.unref();
+
+if (config.discordToken) {
+  try {
+    client = await startDiscordBot({ store, collector, config, log });
+  } catch (error) {
+    client = null;
+    log(`[discord] 로그인하지 못했어요 — ${error && error.message ? error.message : error}`);
+    log("[discord] 수집·다시보기·상태 서버는 그대로 돌아가요");
+  }
+} else {
+  log("[discord] DISCORD_TOKEN 이 없어서 수집만 돌아요 — 토큰을 넣으면 봇도 함께 켜져요");
+}
+
+process.on("unhandledRejection", (error) => {
+  log(`[clip] 처리하지 못한 오류 — ${error && error.message ? error.message : error}`);
+});
+
+let closing = false;
+function shutdown(signal) {
+  if (closing) return;
+  closing = true;
+  log(`[exit] ${signal} — 정리하고 있어요`);
+  try {
+    collector.stop();
+  } catch (e) {
+    // 이미 멈췄으면 그만.
+  }
+  try {
+    store.flush({ force: true });
+  } catch (e) {
+    // 디스크가 막혔으면 그만.
+  }
+  try {
+    if (client) client.destroy();
+  } catch (e) {
+    // 이미 끊겼으면 그만.
+  }
+  const done = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2500);
+  };
+  if (!server.listening) return process.exit(0);
+  return done();
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));

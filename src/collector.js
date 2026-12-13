@@ -1,0 +1,297 @@
+// 15명 감시 — 1분에 한 번 방송 상태를 보고, 켜져 있는 멤버만 채팅 소켓에 붙는다.
+//
+//   · 방송 상태는 15채널을 병렬로 한 번에 본다(가벼운 JSON 한 장씩).
+//   · 방송 중인 멤버만 채팅 토큰을 받아 소켓을 열고, 10초마다 그 칸의 채팅 수를 센다.
+//   · 채팅 원문은 저장하지 않는다. 칸별 숫자(건수·ㅋ·?·후원)와, 터진 순간 최대 5개만 남긴다.
+//   · 방송이 꺼지면 소켓을 닫고 세션을 닫는다(ended). 다시보기 연결은 backfill 이 맡는다.
+
+import { fetchLiveStatus, fetchChatAccessToken } from "./chzzk.js";
+import { openChat } from "./chat.js";
+import { createSpikeDetector, isLaugh, isQuestion, FIRE_DEFAULTS } from "./fire.js";
+
+export const POLL_MS = 60 * 1000;
+export const WINDOW_SEC = 10;
+export const CONNECT_RETRY_MS = 60 * 1000;
+
+function emptyBucket() {
+  return { count: 0, laugh: 0, question: 0, donations: 0, donationAmount: 0 };
+}
+
+export function createCollector({
+  store,
+  config = {},
+  log = () => {},
+  fetchImpl = fetch,
+  openChatImpl = openChat,
+  now = Date.now,
+} = {}) {
+  const members = Array.isArray(config.members) ? config.members : [];
+  const pollMs = Number(config.pollMs) || POLL_MS;
+  const windowSec = Number(config.windowSec) || WINDOW_SEC;
+  const connectRetryMs = Number(config.connectRetryMs) || CONNECT_RETRY_MS;
+  const fireOptions = { ...FIRE_DEFAULTS, windowSec, ...(config.fire || {}) };
+
+  const states = new Map();
+  for (const member of members) {
+    states.set(member.id, {
+      member,
+      live: null,
+      session: null,
+      socket: null,
+      timer: null,
+      detector: null,
+      bucket: null,
+      retryAt: 0,
+      connecting: false,
+      lastError: "",
+    });
+  }
+
+  let pollTimer = null;
+  let stopped = true;
+  let polling = false;
+  let polls = 0;
+  let lastPollAt = 0;
+  let lastPollError = "";
+
+  function closeChat(state) {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+    if (state.socket) {
+      const socket = state.socket;
+      state.socket = null;
+      try {
+        socket.close();
+      } catch (e) {
+        // 이미 닫혔으면 그만.
+      }
+    }
+    state.detector = null;
+    state.bucket = null;
+  }
+
+  /** 방송이 끝났거나 새 방송으로 바뀌었을 때 — 세션을 닫는다. */
+  function finishSession(state, reason) {
+    closeChat(state);
+    const active = state.session || store.activeSession(state.member.id);
+    state.session = null;
+    if (!active) return null;
+    const closed = store.endSession(active.id, now());
+    log(
+      `[clip] ${state.member.name} 방송 끝 (${reason}) · 피크 ${closed.peaks.length}개 · ${Math.round(
+        (Number(closed.endAt) - Number(closed.openAt)) / 60000
+      )}분`
+    );
+    return closed;
+  }
+
+  function takeBucket(state) {
+    const bucket = state.bucket || emptyBucket();
+    state.bucket = emptyBucket();
+    return bucket;
+  }
+
+  function flush(state) {
+    if (!state.session || !state.detector) return null;
+    const bucket = takeBucket(state);
+    const at = now();
+    const peak = state.detector.push({ at, ...bucket });
+    if (!peak) return null;
+    const saved = store.addPeak(state.session.id, peak);
+    log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - Number(state.session.openAt)) / 1000)}초`);
+    return saved;
+  }
+
+  function onMessages(state, messages) {
+    if (!state.bucket) return;
+    const bucket = state.bucket;
+    for (const message of messages) {
+      if (!message) continue;
+      bucket.count += 1;
+      if (message.kind === "donation") {
+        bucket.donations += 1;
+        bucket.donationAmount += Number(message.donation) || 0;
+        continue;
+      }
+      if (isLaugh(message.msg)) bucket.laugh += 1;
+      if (isQuestion(message.msg)) bucket.question += 1;
+    }
+  }
+
+  async function connect(state, status) {
+    if (state.connecting) return;
+    state.connecting = true;
+    try {
+      const token = await fetchChatAccessToken(status.chatChannelId, { fetchImpl });
+      if (!token || !token.accessToken) {
+        state.lastError = "chat_token_failed";
+        state.retryAt = now() + connectRetryMs;
+        log(`[clip] ${state.member.name} 채팅 토큰을 받지 못했어요 — 잠시 뒤 다시`);
+        return;
+      }
+      const session = store.startSession({ member: state.member, live: status, at: now() });
+      if (!session) return;
+      state.session = session;
+      state.detector = createSpikeDetector(fireOptions);
+      state.bucket = emptyBucket();
+      state.lastError = "";
+
+      state.socket = openChatImpl({
+        chatChannelId: status.chatChannelId,
+        accessToken: token.accessToken,
+        log,
+        onMessage: (messages) => onMessages(state, messages),
+        onReady: () => log(`[clip] ${state.member.name} 채팅 읽기 시작`),
+        onError: (error) => {
+          state.lastError = String((error && error.message) || error || "socket_error");
+        },
+        onClose: () => {
+          // 방송은 계속 중인데 소켓만 끊겼다 — 세션은 열어 두고 다음 확인 때 다시 붙는다.
+          if (!state.session) return;
+          closeChat(state);
+          state.session = null;
+          state.retryAt = now() + connectRetryMs;
+        },
+      });
+
+      state.timer = setInterval(() => flush(state), windowSec * 1000);
+      if (typeof state.timer.unref === "function") state.timer.unref();
+      log(
+        `[clip] ${state.member.name} 채팅 연결 — ${status.title || "(제목 없음)"} · ${status.viewers}명 · ${status.chatChannelId}`
+      );
+    } catch (error) {
+      state.lastError = String((error && error.message) || error);
+      state.retryAt = now() + connectRetryMs;
+    } finally {
+      state.connecting = false;
+    }
+  }
+
+  async function pollOne(state) {
+    let status = null;
+    try {
+      status = await fetchLiveStatus(state.member.channelId, { fetchImpl });
+      state.lastError = "";
+    } catch (error) {
+      state.lastError = String((error && error.message) || error);
+      return;
+    }
+    state.live = status;
+
+    const isLive = status.status === "OPEN" && !!status.chatChannelId;
+    if (!isLive) {
+      if (state.session || store.activeSession(state.member.id)) finishSession(state, "offline");
+      return;
+    }
+    if (status.liveId) store.setMemberState(state.member.id, { liveId: status.liveId, title: status.title });
+
+    if (!state.session) {
+      if (now() < state.retryAt) return;
+      await connect(state, status);
+      return;
+    }
+    if (status.liveId && state.session.liveId && status.liveId !== state.session.liveId) {
+      finishSession(state, "new_live");
+      await connect(state, status);
+    }
+  }
+
+  /** 지금 한 번 확인한다(수동·시험용). */
+  async function tick() {
+    if (polling) return;
+    polling = true;
+    try {
+      await Promise.allSettled([...states.values()].map(pollOne));
+      polls += 1;
+      lastPollAt = now();
+      lastPollError = "";
+    } catch (error) {
+      lastPollError = String((error && error.message) || error);
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function pollAll() {
+    if (stopped || polling) return;
+    await tick();
+  }
+
+  function start() {
+    if (!stopped) return true;
+    if (!members.length) {
+      log("[clip] 감시할 멤버가 없어요");
+      return false;
+    }
+    stopped = false;
+    log(`[clip] ${members.length}명 감시 시작 · ${Math.round(pollMs / 1000)}초마다 확인`);
+    tick();
+    pollTimer = setInterval(pollAll, pollMs);
+    if (typeof pollTimer.unref === "function") pollTimer.unref();
+    return true;
+  }
+
+  function stop() {
+    stopped = true;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    for (const state of states.values()) {
+      closeChat(state);
+      state.session = null;
+    }
+  }
+
+  function liveMembers() {
+    return [...states.values()]
+      .filter((state) => state.session)
+      .map((state) => ({
+        id: state.member.id,
+        name: state.member.name,
+        title: state.session.title,
+        viewers: Number((state.live && state.live.viewers) || 0),
+        peaks: state.detector ? state.detector.state().peaks : 0,
+      }));
+  }
+
+  function status() {
+    return {
+      running: !stopped,
+      polling,
+      polls,
+      lastPollAt,
+      lastPollError,
+      live: liveMembers(),
+      members: [...states.values()].map((state) => ({
+        id: state.member.id,
+        name: state.member.name,
+        connected: !!state.session,
+        title: (state.session && state.session.title) || (state.live && state.live.title) || "",
+        viewers: Number((state.live && state.live.viewers) || 0),
+        peaks: state.detector ? state.detector.state().peaks : 0,
+        error: state.lastError,
+      })),
+    };
+  }
+
+  /** 한 멤버의 지금 칸을 바로 계산한다(시험·수동 확인용). */
+  function flushMember(memberId) {
+    const state = states.get(String(memberId));
+    return state ? flush(state) : null;
+  }
+
+  return {
+    start,
+    stop,
+    pollAll,
+    tick,
+    status,
+    liveMembers,
+    flushMember,
+    states,
+    config: { pollMs, windowSec, fireOptions },
+  };
+}

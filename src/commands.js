@@ -1,0 +1,216 @@
+// 슬래시 커맨드 정의와 응답 문구.
+//
+//   /하이라이트 설정  채널·멤버(전체 또는 골라서)·알림 방식
+//   /하이라이트 보기  최근 하이라이트
+//   /하이라이트 상태  지금 무엇을 감시하는지
+//   /하이라이트 끄기  이 서버 구독 해제
+
+import { MEMBERS, findMember } from "./members.js";
+import { videoUrl } from "./chzzk.js";
+import { kstDateTime, stamp, oneLine } from "./util.js";
+
+export const MEMBER_CHOICES = [
+  { name: "전체 멤버", value: "all" },
+  ...MEMBERS.map((m) => ({ name: m.name, value: m.id })),
+];
+
+export const MODE_CHOICES = [
+  { name: "방송 끝나면 바로", value: "instant" },
+  { name: "아침에 한 번", value: "morning" },
+  { name: "둘 다", value: "both" },
+];
+
+export const MODE_LABEL = {
+  instant: "방송 끝나면 바로",
+  morning: "아침에 한 번",
+  both: "방송 끝나면 바로 + 아침",
+};
+
+export function commandDefinitions() {
+  return [
+    {
+      name: "하이라이트",
+      description: "치지직 방송의 하이라이트 시점을 받아요",
+      dm_permission: false,
+      options: [
+        {
+          type: 1,
+          name: "설정",
+          description: "이 서버에서 받을 멤버와 채널을 정해요",
+          options: [
+            {
+              type: 7,
+              name: "채널",
+              description: "하이라이트를 받을 채널",
+              required: true,
+              channel_types: [0, 5],
+            },
+            {
+              type: 3,
+              name: "멤버",
+              description: "전체 멤버 또는 한 명",
+              required: true,
+              choices: MEMBER_CHOICES,
+            },
+            {
+              type: 3,
+              name: "알림",
+              description: "언제 보낼지 (기본: 방송 끝나면 바로)",
+              required: false,
+              choices: MODE_CHOICES,
+            },
+          ],
+        },
+        {
+          type: 1,
+          name: "보기",
+          description: "최근 하이라이트를 봐요",
+          options: [
+            {
+              type: 3,
+              name: "멤버",
+              description: "한 멤버만 볼 때",
+              required: false,
+              choices: MEMBER_CHOICES,
+            },
+            {
+              type: 4,
+              name: "개수",
+              description: "몇 개 볼지 (기본 5)",
+              required: false,
+              min_value: 1,
+              max_value: 10,
+            },
+          ],
+        },
+        { type: 1, name: "상태", description: "지금 감시 중인 방송을 봐요" },
+        { type: 1, name: "끄기", description: "이 서버에서 하이라이트 알림을 끄어요" },
+      ],
+    },
+  ];
+}
+
+/** 멤버 옵션 값 -> "all" 또는 id 배열. */
+export function parseMemberValue(value) {
+  const raw = String(value == null ? "" : value).trim();
+  if (!raw || raw.toLowerCase() === "all") return "all";
+  const ids = [];
+  for (const part of raw.split(",")) {
+    const member = findMember(part.trim());
+    if (member && !ids.includes(member.id)) ids.push(member.id);
+  }
+  return ids.length ? ids : "all";
+}
+
+/** 설정 결과 문구. */
+export function describeSettings(guild) {
+  if (!guild) return "이 서버에는 아직 설정이 없어요. `/하이라이트 설정`으로 정해 주세요.";
+  const names =
+    guild.members === "all"
+      ? "전체 멤버"
+      : MEMBERS.filter((m) => guild.members.includes(m.id))
+          .map((m) => m.name)
+          .join(", ") || "고른 멤버 없음";
+  return [
+    `**하이라이트 설정**`,
+    `· 보낼 채널 · <#${guild.channelId}>`,
+    `· 멤버 · ${names}`,
+    `· 알림 · ${MODE_LABEL[guild.mode] || MODE_LABEL.instant}`,
+  ].join("\n");
+}
+
+/** 지금 상태 문구. */
+export function describeStatus({ collector, store, now = Date.now() }) {
+  const stats = store.stats();
+  const status = collector ? collector.status() : { members: [], live: [], lastPollAt: 0 };
+  const live = status.live || [];
+  const lines = [
+    "**스텔노트 클립봇 상태**",
+    `· 감시 인원 · ${status.members.length}명`,
+    `· 방송 중 · ${live.length}명${live.length ? ` (${live.map((m) => m.name).join(", ")})` : ""}`,
+    `· 마지막 확인 · ${status.lastPollAt ? kstDateTime(status.lastPollAt) : "아직"}`,
+    `· 저장된 방송 · ${stats.sessions}개 · 하이라이트 있는 방송 ${stats.withVideo}개`,
+    `· 이 서버 설정 · ${store.guilds().length ? "켜짐" : "없음"}`,
+  ];
+  if (status.lastPollError) lines.push(`· 최근 오류 · ${oneLine(status.lastPollError, 120)}`);
+  return lines.join("\n");
+}
+
+/** 최근 하이라이트 목록 문구(최대 10개). */
+export function describeRecent(sessions, { memberId = "" } = {}) {
+  const rows = (sessions || []).filter((s) => s.videoNo && s.peaks && s.peaks.length);
+  if (!rows.length) {
+    return memberId
+      ? `${findMember(memberId)?.name || "그 멤버"}의 하이라이트가 아직 없어요.`
+      : "아직 저장된 하이라이트가 없어요. 방송이 끝나고 다시보기가 올라오면 채워져요.";
+  }
+  return rows
+    .slice(0, 10)
+    .map((s) => {
+      const peak = s.peaks[0];
+      const member = findMember(s.memberId);
+      return `**${member ? member.name : s.memberName}** · ${oneLine(s.title || "방송", 60)} · [${stamp(
+        peak.offsetSec
+      )}](${videoUrl(s.videoNo, peak.offsetSec)}) · ${peak.reason}`;
+    })
+    .join("\n");
+}
+
+/** 상호작용 하나를 처리한다. */
+export async function handleCommand({ interaction, store, collector, log = () => {} }) {
+  const sub = interaction.options.getSubcommand();
+  const guildId = interaction.guildId;
+
+  if (sub === "설정") {
+    const allowed = interaction.memberPermissions && interaction.memberPermissions.has("ManageGuild");
+    if (!allowed) {
+      return interaction.reply({ content: "서버 관리 권한이 있는 사람만 바꿀 수 있어요.", ephemeral: true });
+    }
+    const channel = interaction.options.getChannel("채널");
+    const members = parseMemberValue(interaction.options.getString("멤버"));
+    const mode = interaction.options.getString("알림") || "instant";
+    const saved = store.setGuild(guildId, { channelId: channel ? channel.id : "", members, mode });
+    if (!saved) {
+      return interaction.reply({ content: "채널을 찾지 못했어요. 다시 한 번 골라 주세요.", ephemeral: true });
+    }
+    log(`[clip] 설정 저장 — 길드 ${guildId} · ${saved.channelId} · ${JSON.stringify(saved.members)} · ${saved.mode}`);
+    return interaction.reply({ content: `${describeSettings(saved)}\n\n이제 방송이 끝나면 알려드릴게요.`, ephemeral: true });
+  }
+
+  if (sub === "보기") {
+    const value = interaction.options.getString("멤버") || "";
+    const memberId = value && value !== "all" ? parseMemberValue(value) : "";
+    const limit = interaction.options.getInteger("개수") || 5;
+    const sessions = store.recent({
+      memberId: Array.isArray(memberId) ? memberId[0] : "",
+      limit: 30,
+    });
+    return interaction.reply({
+      content: describeRecent(sessions.slice(0, limit), {
+        memberId: Array.isArray(memberId) ? memberId[0] : "",
+      }),
+      ephemeral: true,
+    });
+  }
+
+  if (sub === "상태") {
+    return interaction.reply({
+      content: describeStatus({ collector, store }),
+      ephemeral: true,
+    });
+  }
+
+  if (sub === "끄기") {
+    const allowed = interaction.memberPermissions && interaction.memberPermissions.has("ManageGuild");
+    if (!allowed) {
+      return interaction.reply({ content: "서버 관리 권한이 있는 사람만 바꿀 수 있어요.", ephemeral: true });
+    }
+    const removed = store.removeGuild(guildId);
+    return interaction.reply({
+      content: removed ? "이 서버의 하이라이트 알림을 껐어요." : "이 서버에는 켜 둔 알림이 없어요.",
+      ephemeral: true,
+    });
+  }
+
+  return interaction.reply({ content: "무슨 명령인지 못 알아봤어요.", ephemeral: true });
+}

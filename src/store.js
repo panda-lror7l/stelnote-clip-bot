@@ -1,0 +1,394 @@
+// 디스크 JSON 저장소 — 재시작해도 설정·세션·피크가 남는다.
+//
+//   {DATA_DIR}/settings.json   길드별 구독 설정, 멤버별 마지막 방송, 누적 카운터
+//   {DATA_DIR}/sessions.json   방송 세션과 피크(방송당 최대 5개), 다시보기 연결 결과
+//
+// 쓰기는 2초 모아서 한 번에 하고, 임시 파일에 쓴 뒤 이름을 바꿔 반쯤 쓰인 파일이 남지 않게 한다.
+// 세션은 최근 MAX_SESSIONS개만 남겨 메모리·디스크가 계속 커지지 않는다.
+
+import fs from "node:fs";
+import path from "node:path";
+
+export const STORE_VERSION = 1;
+export const MAX_SESSIONS = 400;
+export const MAX_PEAKS = 5;
+
+const SETTINGS_FILE = "settings.json";
+const SESSIONS_FILE = "sessions.json";
+
+function readJson(file, fallback) {
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    const data = JSON.parse(text);
+    return data && typeof data === "object" ? data : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function writeJson(file, data) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, file);
+}
+
+function emptySettings() {
+  return {
+    version: STORE_VERSION,
+    guilds: {},
+    members: {},
+    counters: { sessions: 0, peaks: 0, posts: 0, digests: 0 },
+    savedAt: 0,
+  };
+}
+
+function emptySessions() {
+  return { version: STORE_VERSION, sessions: [], savedAt: 0 };
+}
+
+function normalizeGuild(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const channelId = String(raw.channelId || "").replace(/\D/g, "");
+  if (!channelId) return null;
+  const members = raw.members === "all" ? "all" : (Array.isArray(raw.members) ? raw.members.map(String) : "all");
+  const mode = ["instant", "morning", "both"].includes(raw.mode) ? raw.mode : "instant";
+  return {
+    channelId,
+    members,
+    mode,
+    digestDate: String(raw.digestDate || ""),
+    updatedAt: Number(raw.updatedAt) || 0,
+  };
+}
+
+function sessionIdOf(session) {
+  return String(session.id || "");
+}
+
+/**
+ * 저장소 하나.
+ * @param {{dir: string, log?: Function, now?: Function, flushMs?: number}} options
+ */
+export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 2000 } = {}) {
+  const base = path.resolve(dir || path.join(process.cwd(), "data"));
+  fs.mkdirSync(base, { recursive: true });
+
+  const settingsPath = path.join(base, SETTINGS_FILE);
+  const sessionsPath = path.join(base, SESSIONS_FILE);
+
+  const settings = { ...emptySettings(), ...readJson(settingsPath, emptySettings()) };
+  settings.guilds = settings.guilds && typeof settings.guilds === "object" ? settings.guilds : {};
+  settings.members = settings.members && typeof settings.members === "object" ? settings.members : {};
+  settings.counters = { ...emptySettings().counters, ...(settings.counters || {}) };
+
+  const sessionData = { ...emptySessions(), ...readJson(sessionsPath, emptySessions()) };
+  const sessions = Array.isArray(sessionData.sessions) ? sessionData.sessions : [];
+
+  let settingsDirty = false;
+  let sessionsDirty = false;
+  let timer = null;
+
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      flush();
+    }, Math.max(200, Number(flushMs) || 2000));
+    if (typeof timer.unref === "function") timer.unref();
+  }
+
+  function flush({ force = false } = {}) {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (settingsDirty || force) {
+      settings.savedAt = now();
+      try {
+        writeJson(settingsPath, settings);
+        settingsDirty = false;
+      } catch (error) {
+        log(`[store] 설정을 저장하지 못했어요 — ${error && error.message ? error.message : error}`);
+      }
+    }
+    if (sessionsDirty || force) {
+      sessionData.sessions = sessions;
+      sessionData.savedAt = now();
+      try {
+        writeJson(sessionsPath, sessionData);
+        sessionsDirty = false;
+      } catch (error) {
+        log(`[store] 세션을 저장하지 못했어요 — ${error && error.message ? error.message : error}`);
+      }
+    }
+  }
+
+  function touchSettings() {
+    settingsDirty = true;
+    schedule();
+  }
+
+  function touchSessions() {
+    sessionsDirty = true;
+    schedule();
+  }
+
+  function trimSessions() {
+    if (sessions.length <= MAX_SESSIONS) return;
+    const drop = sessions.length - MAX_SESSIONS;
+    // 오래된 것부터 버린다(배열은 최신이 앞).
+    const ended = sessions.filter((s) => s.ended).length;
+    if (ended >= drop) {
+      let left = drop;
+      for (let i = sessions.length - 1; i >= 0 && left > 0; i -= 1) {
+        if (sessions[i].ended) {
+          sessions.splice(i, 1);
+          left -= 1;
+        }
+      }
+    }
+    if (sessions.length > MAX_SESSIONS) sessions.length = MAX_SESSIONS;
+  }
+
+  function guilds() {
+    return Object.entries(settings.guilds).map(([id, raw]) => ({ id, ...normalizeGuild(raw) })).filter((g) => g.channelId);
+  }
+
+  function guild(guildId) {
+    const found = normalizeGuild(settings.guilds[String(guildId)]);
+    return found ? { id: String(guildId), ...found } : null;
+  }
+
+  function setGuild(guildId, input = {}) {
+    const id = String(guildId || "").replace(/\D/g, "");
+    if (!id) return null;
+    const next = normalizeGuild({ ...input, updatedAt: now() });
+    if (!next) return null;
+    settings.guilds[id] = next;
+    touchSettings();
+    return { id, ...next };
+  }
+
+  function removeGuild(guildId) {
+    const id = String(guildId || "");
+    if (!settings.guilds[id]) return false;
+    delete settings.guilds[id];
+    touchSettings();
+    return true;
+  }
+
+  function setDigestDate(guildId, date) {
+    const id = String(guildId || "");
+    const row = normalizeGuild(settings.guilds[id]);
+    if (!row) return;
+    settings.guilds[id] = { ...row, digestDate: String(date || "") };
+    touchSettings();
+  }
+
+  function memberState(memberId) {
+    return settings.members[String(memberId)] || null;
+  }
+
+  function setMemberState(memberId, state = {}) {
+    settings.members[String(memberId)] = { ...settings.members[String(memberId)], ...state, at: now() };
+    touchSettings();
+  }
+
+  function startSession({ member, live, at }) {
+    const memberId = String(member && member.id ? member.id : "");
+    if (!memberId) return null;
+    const liveId = String((live && live.liveId) || "");
+    const existing = sessions.find(
+      (s) => s.memberId === memberId && !s.ended && (liveId ? s.liveId === liveId : true)
+    );
+    if (existing) return existing;
+
+    const openAt = Number(live && live.openAt) || Number(at) || now();
+    const session = {
+      id: `${memberId}:${liveId || openAt}`,
+      memberId,
+      memberName: String(member.name || ""),
+      channelId: String((member && member.channelId) || ""),
+      liveId,
+      title: String((live && live.title) || ""),
+      openAt,
+      endAt: 0,
+      ended: false,
+      peaks: [],
+      chat: 0,
+      videoNo: 0,
+      videoUrl: "",
+      tried: 0,
+      lastTryAt: 0,
+      notified: {},
+      digest: {},
+      createdAt: now(),
+    };
+    sessions.unshift(session);
+    settings.counters.sessions += 1;
+    touchSessions();
+    touchSettings();
+    trimSessions();
+    return session;
+  }
+
+  function getSession(sessionId) {
+    const id = String(sessionId || "");
+    return sessions.find((s) => sessionIdOf(s) === id) || null;
+  }
+
+  function activeSession(memberId) {
+    return sessions.find((s) => s.memberId === String(memberId) && !s.ended) || null;
+  }
+
+  /** 피크 하나를 세션에 더한다. 방송당 MAX_PEAKS개만 남긴다. */
+  function addPeak(sessionId, peak) {
+    const session = getSession(sessionId);
+    if (!session || !peak) return null;
+    const offsetSec = Math.max(0, Math.floor((Number(peak.at) - Number(session.openAt)) / 1000));
+    const row = {
+      at: Number(peak.at) || now(),
+      offsetSec,
+      reason: String(peak.reason || ""),
+      count: Number(peak.count) || 0,
+      ratio: Number(peak.ratio) || 0,
+      perMin: Number(peak.perMin) || 0,
+      donations: Number(peak.donations) || 0,
+      laughShare: Number(peak.laughShare) || 0,
+      score: Number(peak.score) || Number(peak.count) || 0,
+    };
+    session.peaks.push(row);
+    session.peaks.sort((a, b) => b.score - a.score || b.ratio - a.ratio);
+    if (session.peaks.length > MAX_PEAKS) session.peaks.length = MAX_PEAKS;
+    session.chat += Number(peak.count) || 0;
+    settings.counters.peaks += 1;
+    touchSessions();
+    touchSettings();
+    return row;
+  }
+
+  function endSession(sessionId, endAt) {
+    const session = getSession(sessionId);
+    if (!session || session.ended) return session;
+    session.ended = true;
+    session.endAt = Number(endAt) || now();
+    touchSessions();
+    return session;
+  }
+
+  /** 다시보기를 아직 못 붙인, 끝난 세션. (오래된 것부터) */
+  function pendingBackfill({ minAgeMs = 2 * 60 * 1000, maxTries = 10, retryMs = 5 * 60 * 1000, limit = 5 } = {}) {
+    const at = now();
+    const out = [];
+    for (let i = sessions.length - 1; i >= 0; i -= 1) {
+      const s = sessions[i];
+      if (!s.ended || s.videoNo) continue;
+      if (!s.endAt) continue;
+      if (at - s.endAt < minAgeMs) continue;
+      if (s.tried >= maxTries) continue;
+      if (s.lastTryAt && at - s.lastTryAt < retryMs) continue;
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function markTried(sessionId) {
+    const session = getSession(sessionId);
+    if (!session) return;
+    session.tried = (Number(session.tried) || 0) + 1;
+    session.lastTryAt = now();
+    touchSessions();
+  }
+
+  function setVideo(sessionId, videoNo) {
+    const session = getSession(sessionId);
+    if (!session) return null;
+    session.videoNo = Number(videoNo) || 0;
+    touchSessions();
+    return session;
+  }
+
+  function markNotified(sessionId, guildId) {
+    const session = getSession(sessionId);
+    if (!session) return;
+    session.notified = { ...(session.notified || {}), [String(guildId)]: now() };
+    touchSessions();
+  }
+
+  function markDigested(sessionId, guildId) {
+    const session = getSession(sessionId);
+    if (!session) return;
+    session.digest = { ...(session.digest || {}), [String(guildId)]: now() };
+    touchSessions();
+  }
+
+  /** 최근 세션(최신순). */
+  function recent({ memberId = "", limit = 10, since = 0 } = {}) {
+    const rows = [];
+    for (const s of sessions) {
+      if (memberId && s.memberId !== String(memberId)) continue;
+      if (since && Number(s.openAt) < Number(since)) continue;
+      rows.push(s);
+      if (rows.length >= limit) break;
+    }
+    return rows;
+  }
+
+  /** 아침 요약 대상 — 그 길드에 아직 요약하지 않은, 시간 범위 안의 세션. */
+  function digestTargets(guildId, { fromMs = 0, toMs = 0 } = {}) {
+    const id = String(guildId || "");
+    return sessions.filter((s) => {
+      if (!s.ended || !s.videoNo) return false;
+      if ((s.digest || {})[id]) return false;
+      const at = Number(s.openAt);
+      if (fromMs && at < fromMs) return false;
+      if (toMs && at >= toMs) return false;
+      return true;
+    });
+  }
+
+  function bumpCounter(name, by = 1) {
+    settings.counters[name] = (Number(settings.counters[name]) || 0) + by;
+    touchSettings();
+  }
+
+  function stats() {
+    const live = sessions.filter((s) => !s.ended).length;
+    const withVideo = sessions.filter((s) => s.videoNo).length;
+    return {
+      sessions: sessions.length,
+      open: live,
+      withVideo,
+      peaks: Number(settings.counters.peaks) || 0,
+      guilds: Object.keys(settings.guilds).length,
+      digests: Number(settings.counters.digests) || 0,
+    };
+  }
+
+  return {
+    dir: base,
+    flush,
+    guilds,
+    guild,
+    setGuild,
+    removeGuild,
+    setDigestDate,
+    memberState,
+    setMemberState,
+    startSession,
+    getSession,
+    activeSession,
+    addPeak,
+    endSession,
+    pendingBackfill,
+    markTried,
+    setVideo,
+    markNotified,
+    markDigested,
+    recent,
+    digestTargets,
+    bumpCounter,
+    stats,
+  };
+}

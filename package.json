@@ -1,0 +1,19 @@
+{
+  "name": "stelnote-clip-bot",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "치지직 채팅 화력으로 다시보기 하이라이트 시점을 찾아 디스코드로 보내는 봇 (비공식 팬 도구)",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "ws": "^8.18.0"
+  }
+}

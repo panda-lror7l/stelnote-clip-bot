@@ -1,0 +1,75 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { commandDefinitions, parseMemberValue, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES } from "../src/commands.js";
+
+test("명령어 정의 — 디스코드가 받는 모양", () => {
+  const commands = commandDefinitions();
+  assert.equal(commands.length, 1);
+  const command = commands[0];
+  assert.equal(command.name, "하이라이트");
+  assert.ok(command.description.length <= 100);
+  const names = command.options.map((option) => option.name);
+  assert.deepEqual(names, ["설정", "보기", "상태", "끄기"]);
+  for (const sub of command.options) {
+    assert.equal(sub.type, 1);
+    assert.ok(sub.description.length > 0 && sub.description.length <= 100);
+  }
+  const settings = command.options.find((o) => o.name === "설정");
+  const channel = settings.options.find((o) => o.name === "채널");
+  assert.equal(channel.type, 7);
+  assert.equal(channel.required, true);
+  assert.deepEqual(channel.channel_types, [0, 5]);
+  const memberOption = settings.options.find((o) => o.name === "멤버");
+  assert.equal(memberOption.choices.length, 16);
+  assert.deepEqual(memberOption.choices[0], { name: "전체 멤버", value: "all" });
+  assert.equal(new Set(memberOption.choices.map((c) => c.value)).size, 16);
+});
+
+test("멤버 옵션 값 해석", () => {
+  assert.equal(parseMemberValue("all"), "all");
+  assert.deepEqual(parseMemberValue("tabi"), ["tabi"]);
+  assert.deepEqual(parseMemberValue("아라하시 타비"), ["tabi"]);
+  assert.deepEqual(parseMemberValue("tabi,lize"), ["tabi", "lize"]);
+  assert.equal(parseMemberValue("없는사람"), "all");
+});
+
+test("설정 문구", () => {
+  const text = describeSettings({ id: "1", channelId: "123456789012345678", members: ["tabi", "lize"], mode: "both" });
+  assert.match(text, /<#123456789012345678>/);
+  assert.match(text, /아라하시 타비/);
+  assert.match(text, /아카네 리제/);
+  assert.match(text, /방송 끝나면 바로 \+ 아침/);
+
+  const all = describeSettings({ id: "1", channelId: "1", members: "all", mode: "instant" });
+  assert.match(all, /전체 멤버/);
+  assert.match(describeSettings(null), /아직 설정이 없어요/);
+});
+
+test("최근 목록 문구 — 시점 링크가 들어간다", () => {
+  const session = {
+    memberId: "tabi",
+    memberName: "아라하시 타비",
+    title: "테스트 방송",
+    videoNo: 16540256,
+    peaks: [{ offsetSec: 2530, reason: "채팅 3.4배", count: 34 }],
+  };
+  const text = describeRecent([session]);
+  assert.match(text, /아라하시 타비/);
+  assert.match(text, /00:42:10/);
+  assert.match(text, /https:\/\/chzzk\.naver\.com\/video\/16540256\?currentTime=2530/);
+  assert.match(describeRecent([]), /아직 저장된 하이라이트가 없어요/);
+});
+
+test("상태 문구", () => {
+  const store = {
+    stats: () => ({ sessions: 3, withVideo: 2, guilds: 1 }),
+    guilds: () => [{ id: "1", channelId: "2", members: "all", mode: "instant" }],
+  };
+  const collector = {
+    status: () => ({ members: new Array(15).fill(0), live: [{ name: "아라하시 타비" }], lastPollAt: Date.now(), lastPollError: "" }),
+  };
+  const text = describeStatus({ collector, store });
+  assert.match(text, /감시 인원 · 15명/);
+  assert.match(text, /방송 중 · 1명/);
+  assert.equal(MEMBER_CHOICES.length, 16);
+});
