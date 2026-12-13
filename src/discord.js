@@ -1,7 +1,7 @@
 // 디스코드 봇 기동 — DISCORD_TOKEN 이 있을 때만 부른다.
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
-import { commandDefinitions, handleCommand } from "./commands.js";
+import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
@@ -48,6 +48,17 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
+    if (interaction.isAutocomplete()) {
+      if (interaction.commandName !== "하이라이트") return;
+      try {
+        const focused = interaction.options.getFocused(true);
+        const choices = focused.name === "멤버" ? memberSuggestions(focused.value) : [];
+        await interaction.respond(choices.slice(0, 25));
+      } catch (e) {
+        // 자동완성은 실패해도 그만.
+      }
+      return;
+    }
     if (!interaction.isChatInputCommand() || interaction.commandName !== "하이라이트") return;
     try {
       await handleCommand({ interaction, store, collector, log });

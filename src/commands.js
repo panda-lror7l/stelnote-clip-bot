@@ -48,9 +48,9 @@ export function commandDefinitions() {
             {
               type: 3,
               name: "멤버",
-              description: "전체 멤버 또는 한 명",
+              description: "전체 멤버 또는 이름 여러 개(쉼표로 구분)",
               required: true,
-              choices: MEMBER_CHOICES,
+              autocomplete: true,
             },
             {
               type: 3,
@@ -90,16 +90,38 @@ export function commandDefinitions() {
   ];
 }
 
-/** 멤버 옵션 값 -> "all" 또는 id 배열. */
+/** 멤버 옵션 값 -> "all" 또는 id 배열(못 찾은 이름은 빼고). */
 export function parseMemberValue(value) {
   const raw = String(value == null ? "" : value).trim();
-  if (!raw || raw.toLowerCase() === "all") return "all";
+  if (!raw || /^(all|전체|전체멤버|전체\s*멤버)$/i.test(raw)) return "all";
   const ids = [];
   for (const part of raw.split(",")) {
     const member = findMember(part.trim());
     if (member && !ids.includes(member.id)) ids.push(member.id);
   }
-  return ids.length ? ids : "all";
+  return ids;
+}
+
+/**
+ * 멤버 입력 자동완성 — 쉼표로 이어 적을 수 있게 앞부분은 그대로 붙여 돌려준다.
+ * @returns {Array<{name: string, value: string}>}
+ */
+export function memberSuggestions(input) {
+  const raw = String(input == null ? "" : input);
+  const parts = raw.split(",");
+  const typing = (parts.pop() || "").trim();
+  const prefix = parts.length ? `${parts.join(",").trim()}, ` : "";
+  const needle = typing.replace(/\s+/g, "").toLowerCase();
+
+  const out = [];
+  if (!needle) out.push({ name: "전체 멤버", value: "all" });
+  for (const member of MEMBERS) {
+    const flat = member.name.replace(/\s+/g, "").toLowerCase();
+    if (needle && !flat.includes(needle) && !member.id.includes(needle)) continue;
+    out.push({ name: `${prefix}${member.name}`, value: `${prefix}${member.name}` });
+    if (out.length >= 25) break;
+  }
+  return out;
 }
 
 /** 설정 결과 문구. */
@@ -168,6 +190,12 @@ export async function handleCommand({ interaction, store, collector, log = () =>
     }
     const channel = interaction.options.getChannel("채널");
     const members = parseMemberValue(interaction.options.getString("멤버"));
+    if (members !== "all" && !members.length) {
+      return interaction.reply({
+        content: `멤버 이름을 찾지 못했어요. 목록에서 고르거나 \`전체\`라고 적어 주세요.\n예: 아라하시 타비, 아카네 리제`,
+        ephemeral: true,
+      });
+    }
     const mode = interaction.options.getString("알림") || "instant";
     const saved = store.setGuild(guildId, { channelId: channel ? channel.id : "", members, mode });
     if (!saved) {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandDefinitions, parseMemberValue, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES } from "../src/commands.js";
+import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES } from "../src/commands.js";
 
 test("명령어 정의 — 디스코드가 받는 모양", () => {
   const commands = commandDefinitions();
@@ -20,17 +20,33 @@ test("명령어 정의 — 디스코드가 받는 모양", () => {
   assert.equal(channel.required, true);
   assert.deepEqual(channel.channel_types, [0, 5]);
   const memberOption = settings.options.find((o) => o.name === "멤버");
-  assert.equal(memberOption.choices.length, 16);
-  assert.deepEqual(memberOption.choices[0], { name: "전체 멤버", value: "all" });
-  assert.equal(new Set(memberOption.choices.map((c) => c.value)).size, 16);
+  assert.equal(memberOption.autocomplete, true);
+  assert.equal(memberOption.choices, undefined);
+  assert.equal(MEMBER_CHOICES.length, 16);
 });
 
 test("멤버 옵션 값 해석", () => {
   assert.equal(parseMemberValue("all"), "all");
+  assert.equal(parseMemberValue("전체"), "all");
   assert.deepEqual(parseMemberValue("tabi"), ["tabi"]);
   assert.deepEqual(parseMemberValue("아라하시 타비"), ["tabi"]);
+  assert.deepEqual(parseMemberValue("아라하시 타비, 아카네 리제"), ["tabi", "lize"]);
   assert.deepEqual(parseMemberValue("tabi,lize"), ["tabi", "lize"]);
-  assert.equal(parseMemberValue("없는사람"), "all");
+  assert.deepEqual(parseMemberValue("없는사람"), []);
+});
+
+test("자동완성 — 쉼표로 이어 고를 수 있다", () => {
+  const all = memberSuggestions("");
+  assert.equal(all[0].value, "all");
+  assert.equal(all.length, 16);
+
+  const two = memberSuggestions("아라하시 타비, 리");
+  assert.ok(two.length > 0);
+  assert.equal(two[0].name, "아라하시 타비, 아카네 리제");
+  assert.equal(two[0].value, "아라하시 타비, 아카네 리제");
+
+  const tabi = memberSuggestions("타비");
+  assert.equal(tabi[0].value, "아라하시 타비");
 });
 
 test("설정 문구", () => {
