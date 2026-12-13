@@ -82,6 +82,13 @@ npm test               # 단위 테스트
 
 Node.js 20 이상. 무료 256MB 컨테이너에서도 돌도록 채팅 원문을 쌓지 않고, 세션·피크 개수를 제한합니다.
 
+## 점검 스크립트
+
+```bash
+node scripts/chat-live-check.mjs      # 지금 방송 중인 채널 하나에 20초 붙어 채팅이 들어오는지
+node scripts/live-backfill-check.mjs  # 최근 방송 하나로 다시보기 매칭이 되는지(실제 치지직 응답)
+```
+
 ## 폴더
 
 ```
@@ -99,6 +106,7 @@ src/
   store.js          JSON 저장소
   http.js           /, /health, /highlights
 tests/              node:test 단위 테스트
+scripts/            실제 응답으로 확인하는 점검 스크립트
 ```
 
 ## 알려진 한계

@@ -15,7 +15,7 @@ import { parseKst } from "./util.js";
 export const CHZZK_API = "https://api.chzzk.naver.com";
 export const CHAT_TOKEN_API = "https://comm-api.game.naver.com/nng_main/v1/chats/access-token";
 export const VIDEO_URL = "https://chzzk.naver.com/video/";
-export const FETCHERS = 15000;
+export const FETCH_TIMEOUT_MS = 15000;
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -29,7 +29,7 @@ export function videoUrl(videoNo, seconds = 0) {
   return `${VIDEO_URL}${no}?currentTime=${sec}`;
 }
 
-function initOf(timeoutMs = FETCHERS) {
+function initOf(timeoutMs = FETCH_TIMEOUT_MS) {
   const init = { headers: { "user-agent": UA, accept: "application/json" } };
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
     try {
