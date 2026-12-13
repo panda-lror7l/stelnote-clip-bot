@@ -115,6 +115,7 @@ Node.js 20 이상. 무료 256MB 컨테이너에서도 돌도록 채팅 원문을
 ```bash
 node scripts/chat-live-check.mjs      # 지금 방송 중인 채널 하나에 20초 붙어 채팅이 들어오는지
 node scripts/live-backfill-check.mjs  # 최근 방송 하나로 다시보기 매칭이 되는지(실제 치지직 응답)
+node scripts/live-stats-check.mjs {채널ID}  # 그 채널에 붙어 /live-stats 숫자가 나오는지(85초)
 ```
 
 ## 폴더
