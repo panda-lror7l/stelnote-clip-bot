@@ -72,6 +72,8 @@
 | `BACKFILL_EVERY_MS` | `300000` | 다시보기 연결 확인 주기 |
 | `DIGEST_HOUR` | `9` | 아침 요약 시각(KST) |
 
+패널의 환경변수는 `/home/container/.env` 로 저장됩니다. 시작할 때 작업 폴더와 `/home/container` 의 `.env` 를 읽어 비어 있는 값만 채우므로, 패널에서 넣든 `.env` 에 적든 똑같이 반영됩니다.
+
 ## 실행
 
 ```bash

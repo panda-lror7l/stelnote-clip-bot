@@ -7,6 +7,37 @@ import { clampInt } from "./util.js";
 
 export const VERSION = "0.1.0";
 
+/** KEY=VALUE 한 줄짜리 .env 를 읽어 process.env 에 채운다(이미 있는 값은 두고). */
+export function loadEnvFile(file, env = process.env) {
+  let text = "";
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    return env;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!match) continue;
+    const key = match[1];
+    let value = match[2];
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (env[key] == null || env[key] === "") env[key] = value;
+  }
+  return env;
+}
+
+/** 작업 폴더와 컨테이너 폴더의 .env 를 차례로 읽는다. */
+export function loadEnvFiles(env = process.env) {
+  loadEnvFile(path.resolve(process.cwd(), ".env"), env);
+  loadEnvFile("/home/container/.env", env);
+  return env;
+}
+
 function dataDirOf(env) {
   const given = String(env.DATA_DIR || "").trim();
   if (given) return path.resolve(given);
@@ -16,6 +47,7 @@ function dataDirOf(env) {
 }
 
 export function createConfig(env = process.env) {
+  loadEnvFiles(env);
   const ids = String(env.WATCH_MEMBERS || "")
     .split(",")
     .map((s) => s.trim())
