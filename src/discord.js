@@ -6,7 +6,7 @@ import { handleReport } from "./report.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
-/** 서버마다 명령어를 바로 등록하고, 새로 들어온 서버에도 바로 뜨도록 전역으로도 한 번 등록한다. */
+/** 서버마다 명령어를 바로 등록한다(전역 등록은 반영까지 한 시간쯤 걸리고, 서버 명령과 이름이 겹쳐 목록에 두 번 보인다). */
 export async function registerCommands(client, log = () => {}) {
   const body = commandDefinitions();
   for (const guild of client.guilds.cache.values()) {
@@ -16,14 +16,6 @@ export async function registerCommands(client, log = () => {}) {
     } catch (error) {
       log(`[discord] ${guild.name} 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
     }
-  }
-  try {
-    if (client.application) {
-      await client.application.commands.set(body);
-      log("[discord] 전역 명령어 등록");
-    }
-  } catch (error) {
-    log(`[discord] 전역 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
   }
 }
 
