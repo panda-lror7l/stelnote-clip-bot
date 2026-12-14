@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createStore } from "../src/store.js";
 import { createCollector } from "../src/collector.js";
+import { buildSessionPayload } from "../src/notify.js";
 
 const tabi = { id: "tabi", name: "아라하시 타비", color: "#a9e5ff", channelId: "a6c4ddb09cdb160478996007bff35296" };
 
@@ -321,4 +322,25 @@ test("다시 붙을 때 방송 시작 10분 안쪽에 찍힌 예전 피크를 �
   const peaks = store.getSession(session.id).peaks;
   assert.equal(peaks.length, 1, "방송 48초 피크만 걷어낸다");
   assert.equal(peaks[0].offsetSec, 25 * 60);
+});
+
+test("초단기 방송(10분이 안 됨)은 클립 후보가 비고, 방종 요약은 문구로 채운다", async () => {
+  const start = Date.parse("2026-12-14T21:00:00+09:00");
+  const h = realtimeHarness({ openAt: start, startAt: start });
+  await h.collector.tick();
+  const sessionId = h.store.recent({ limit: 1 })[0].id;
+
+  h.quiet(4);
+  assert.equal(h.burst(40), null);
+  h.seek(180);
+  assert.equal(h.burst(40), null);
+  h.seek(300);
+  assert.equal(h.burst(40), null);
+
+  const closed = h.store.endSession(sessionId, h.now());
+  assert.equal(closed.peaks.length, 0, "10분을 넘긴 구간이 없으면 후보가 없다");
+  h.store.setVideo(sessionId, 16540256);
+  const payload = buildSessionPayload(tabi, h.store.getSession(sessionId));
+  assert.match(payload.embeds[0].description, /찾지 못했어요/);
+  assert.equal(payload.allowed_mentions.parse.length, 0);
 });
