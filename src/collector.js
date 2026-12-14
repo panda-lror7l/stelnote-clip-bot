@@ -190,6 +190,9 @@ export function createCollector({
       const session = store.startSession({ member: state.member, live: status, at: now() });
       if (!session) return;
       state.session = session;
+      // 예전 규칙으로 남아 있던 방송 시작 직후(10분 안쪽) 피크는 여기서 걷어낸다.
+      const dropped = store.prunePeaks(session.id, { warmupSec: warmupSecOf(fireOptions.warmupMs) });
+      if (dropped) log(`[clip] ${state.member.name} 방송 시작 10분 안쪽 피크 ${dropped}개 정리`);
       state.detector = createSpikeDetector(fireOptions);
       state.bucket = emptyBucket();
       state.stats = { windows: [], startedAt: now() };

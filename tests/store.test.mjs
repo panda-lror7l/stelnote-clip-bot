@@ -162,3 +162,21 @@ test("addPeak 는 방송 시작 10분 안쪽 시점을 저장하지 않는다", 
   // 워밍업을 안 주면 예전처럼 다 저장한다(옛 호출 그대로).
   assert.ok(store.addPeak(session.id, peakAt(10)));
 });
+
+test("prunePeaks 는 예전 규칙으로 남은 워밍업 구간 피크를 걷어낸다", () => {
+  const store = createStore({ dir: tmpDir() });
+  const openAt = Date.parse("2026-12-14T21:00:00+09:00");
+  const session = store.startSession({ member, live: { liveId: "L1", title: "방송", openAt }, at: openAt });
+  const peakAt = (sec) => ({ at: openAt + sec * 1000, count: 40, ratio: 5, perMin: 240, reason: "채팅 40건", score: 40 });
+  store.addPeak(session.id, peakAt(48));
+  store.addPeak(session.id, peakAt(229));
+  store.addPeak(session.id, peakAt(700));
+  assert.equal(store.getSession(session.id).peaks.length, 3, "워밍업 없이 저장한 예전 모양");
+
+  assert.equal(store.prunePeaks(session.id, { warmupSec: 600 }), 2, "10분 안쪽 2개를 지운다");
+  const left = store.getSession(session.id).peaks;
+  assert.equal(left.length, 1);
+  assert.equal(left[0].offsetSec, 700);
+  assert.equal(store.prunePeaks(session.id, { warmupSec: 600 }), 0, "두 번 불러도 지울 게 없다");
+  assert.equal(store.prunePeaks(session.id, { warmupSec: 0 }), 0, "워밍업이 꺼져 있으면 건드리지 않는다");
+});

@@ -300,3 +300,25 @@ test("워밍업은 WARMUP_MS 로 끄거나 늘릴 수 있다", async () => {
   longer.burst(40);
   assert.equal(longer.alerts.length, 0, "30분으로 늘리면 15분 지점은 아직 워밍업");
 });
+
+test("다시 붙을 때 방송 시작 10분 안쪽에 찍힌 예전 피크를 걷어낸다", async () => {
+  const store = createStore({ dir: tmpDir() });
+  const openAt = Date.parse("2026-12-14T21:00:00+09:00");
+  const start = openAt + 40 * 60 * 1000; // 방송 40분째에 붙는다
+  const session = store.startSession({ member: tabi, live: { liveId: "L1", title: "테스트 방송", openAt }, at: start });
+  store.addPeak(session.id, { at: openAt + 48 * 1000, count: 52, ratio: 9, perMin: 54, reason: "채팅 9.0배", score: 52 });
+  store.addPeak(session.id, { at: openAt + 25 * 60 * 1000, count: 30, ratio: 4, perMin: 180, reason: "채팅 4.0배", score: 30 });
+
+  const chat = fakeChat();
+  const collector = createCollector({
+    store,
+    config: { members: [tabi] },
+    fetchImpl: liveFetch("OPEN", { openAt }),
+    openChatImpl: chat.impl,
+    now: () => start,
+  });
+  await collector.tick();
+  const peaks = store.getSession(session.id).peaks;
+  assert.equal(peaks.length, 1, "방송 48초 피크만 걷어낸다");
+  assert.equal(peaks[0].offsetSec, 25 * 60);
+});

@@ -272,6 +272,22 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     return row;
   }
 
+  /**
+   * 방송 시작 워밍업(기본 10분) 안쪽에 찍힌 피크를 걷어낸다 — 예전 규칙으로 저장된 구간을 다시 붙을 때 정리한다.
+   * @returns {number} 지운 피크 수
+   */
+  function prunePeaks(sessionId, { warmupSec = 0 } = {}) {
+    const session = getSession(sessionId);
+    if (!session || !Array.isArray(session.peaks)) return 0;
+    const skipSec = Number.isFinite(Number(warmupSec)) ? Math.max(0, Math.floor(Number(warmupSec))) : 0;
+    if (skipSec <= 0) return 0;
+    const before = session.peaks.length;
+    session.peaks = session.peaks.filter((peak) => Number(peak && peak.offsetSec) >= skipSec);
+    const removed = before - session.peaks.length;
+    if (removed) touchSessions();
+    return removed;
+  }
+
   function endSession(sessionId, endAt) {
     const session = getSession(sessionId);
     if (!session || session.ended) return session;
@@ -398,6 +414,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     getSession,
     activeSession,
     addPeak,
+    prunePeaks,
     endSession,
     pendingBackfill,
     markTried,
