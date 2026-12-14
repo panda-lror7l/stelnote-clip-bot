@@ -72,5 +72,10 @@ export function createConfig(env = process.env) {
       minCount: clampInt(env.FIRE_MIN_COUNT, 3, 200, 8),
       cooldownMs: clampInt(env.FIRE_COOLDOWN_MS, 30000, 1800000, 180000),
     },
+    realtime: {
+      ratio: Number(env.REALTIME_RATIO) > 0 ? Number(env.REALTIME_RATIO) : 2.8,
+      minPerMin: clampInt(env.REALTIME_MIN_PER_MIN, 5, 2000, 30),
+      cooldownMs: clampInt(env.REALTIME_COOLDOWN_MS, 60000, 3600000, 300000),
+    },
   };
 }

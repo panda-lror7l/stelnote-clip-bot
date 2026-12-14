@@ -1,25 +1,42 @@
 // 실행 진입점.
 //  ① 15명 방송 상태 감시 + 방송 중인 멤버만 채팅 수집 (collector)
-//  ② 끝난 방송에 다시보기 붙이기 (backfill)
-//  ③ DISCORD_TOKEN 이 있으면 디스코드 봇도 함께 (없으면 ①·②·HTTP 만 돈다)
-//  ④ 상태 서버 (http)
+//  ② 생방 중 채팅이 터지면 디스코드로 바로 (realtime)
+//  ③ 끝난 방송에 다시보기 붙이기 (backfill)
+//  ④ DISCORD_TOKEN 이 있으면 디스코드 봇도 함께 (없으면 ①·②·③·HTTP 만 돈다)
+//  ⑤ 상태 서버 (http)
 
 import { createConfig } from "./config.js";
 import { createStore } from "./store.js";
 import { createCollector } from "./collector.js";
 import { createHttpServer } from "./http.js";
 import { runBackfill } from "./backfill.js";
-import { notifySession, runDigestForGuild } from "./notify.js";
+import { notifySession, runDigestForGuild, notifyRealtime, guildWantsMember } from "./notify.js";
+import { modeSendsDigest, modeSendsRealtime } from "./modes.js";
 import { startDiscordBot } from "./discord.js";
 import { kstDate, kstHour } from "./util.js";
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 const config = createConfig();
 const store = createStore({ dir: config.dataDir, log });
-const collector = createCollector({ store, config, log });
+let client = null;
+
+const collector = createCollector({
+  store,
+  config,
+  log,
+  // 실시간 알림을 구독한 서버가 있을 때만 숫자를 들여다본다.
+  wantsRealtime: (memberId) =>
+    store.guilds().some((guild) => modeSendsRealtime(guild.mode) && guildWantsMember(guild, memberId)),
+  onRealtime: (event) => {
+    if (!client) return null;
+    return notifyRealtime({ client, store, event, log }).then((sent) => {
+      if (sent) log(`[clip] 실시간 알림 ${event.member.name} → ${sent}곳`);
+      return sent;
+    });
+  },
+});
 
 const startedAt = Date.now();
-let client = null;
 
 const ctx = {
   store,
@@ -29,7 +46,6 @@ const ctx = {
   log,
   discordReady: () => Boolean(client && client.isReady && client.isReady()),
 };
-
 const server = createHttpServer(ctx);
 server.on("error", (error) => log(`[http] 서버 오류 — ${error && error.message ? error.message : error}`));
 server.listen(config.port, config.host, () => {
@@ -76,7 +92,7 @@ async function digestTick() {
   digestRunning = true;
   try {
     for (const guild of store.guilds()) {
-      if (guild.mode !== "morning" && guild.mode !== "both") continue;
+      if (!modeSendsDigest(guild.mode)) continue;
       if (guild.digestDate === today) continue;
       const sent = await runDigestForGuild({ client, store, guild, now, top: 3, log });
       log(`[clip] 아침 요약 — ${guild.id} · ${sent}건`);

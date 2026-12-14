@@ -125,3 +125,92 @@ test("방송 상태를 못 보면 오류만 남기고 죽지 않는다", async (
   assert.equal(status.members[0].error, "네트워크 끊김");
   assert.equal(status.live.length, 0);
 });
+
+/** 실시간 알림 시험대 — 시간을 직접 밀어 가며 10초 칸을 만든다. */
+function realtimeHarness({ realtime = {}, wants = true } = {}) {
+  const store = createStore({ dir: tmpDir() });
+  const chat = fakeChat();
+  const alerts = [];
+  let clock = Date.parse("2026-12-14T21:05:00+09:00");
+  const collector = createCollector({
+    store,
+    config: { members: [tabi], windowSec: 10, realtime },
+    fetchImpl: liveFetch("OPEN"),
+    openChatImpl: chat.impl,
+    now: () => clock,
+    wantsRealtime: () => wants,
+    onRealtime: (event) => alerts.push(event),
+  });
+  const quiet = (windows = 1) => {
+    for (let i = 0; i < windows; i += 1) {
+      clock += 10 * 1000;
+      collector.flushMember("tabi");
+    }
+  };
+  const talk = (count) => {
+    for (let i = 0; i < count; i += 1) {
+      chat.handlers.open.onMessage([{ kind: "chat", msg: i % 2 ? "ㅋㅋㅋㅋ" : "뭐해?" }]);
+    }
+  };
+  const burst = (count) => {
+    talk(count);
+    clock += 10 * 1000;
+    return collector.flushMember("tabi");
+  };
+  return { store, collector, alerts, quiet, burst, now: () => clock };
+}
+
+test("생방 중 급등하면 실시간 알림을 한 번 보낸다", async () => {
+  const h = realtimeHarness();
+  await h.collector.tick();
+  h.quiet(6);
+  h.burst(40);
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].member.id, "tabi");
+  assert.equal(h.alerts[0].summary.perMin, 40);
+  assert.equal(h.alerts[0].summary.ratio, 6.7);
+  const session = h.store.recent({ limit: 1 })[0];
+  assert.equal(session.realtime.count, 1);
+  assert.equal(h.store.stats().realtime, 1);
+});
+
+test("쿨타임 5분 안에 또 터져도 다시 보내지 않는다", async () => {
+  const h = realtimeHarness();
+  await h.collector.tick();
+  h.quiet(6);
+  h.burst(40);
+  assert.equal(h.alerts.length, 1);
+
+  h.quiet(6);
+  h.burst(40);
+  assert.equal(h.alerts.length, 1, "70초 뒤 급등은 쿨타임에 걸린다");
+
+  h.quiet(6);
+  h.burst(40);
+  assert.equal(h.alerts.length, 1, "140초 뒤에도 그대로");
+
+  h.quiet(16);
+  h.burst(40);
+  assert.equal(h.alerts.length, 2, "5분이 지나면 다시 알린다");
+});
+
+test("기준에 못 미치면 실시간 알림을 보내지 않는다", async () => {
+  const lowRatio = realtimeHarness({ realtime: { ratio: 20 } });
+  await lowRatio.collector.tick();
+  lowRatio.quiet(6);
+  lowRatio.burst(40);
+  assert.equal(lowRatio.alerts.length, 0, "배수 미달");
+
+  const lowVolume = realtimeHarness({ realtime: { minPerMin: 200 } });
+  await lowVolume.collector.tick();
+  lowVolume.quiet(6);
+  lowVolume.burst(40);
+  assert.equal(lowVolume.alerts.length, 0, "분당 기준 미달");
+
+  const noGuild = realtimeHarness({ wants: false });
+  await noGuild.collector.tick();
+  noGuild.quiet(6);
+  noGuild.burst(40);
+  assert.equal(noGuild.alerts.length, 0, "구독한 서버가 없으면 들여다보지도 않는다");
+  assert.equal(noGuild.store.stats().realtime, 0);
+});

@@ -112,3 +112,25 @@ test("깨진 파일이 있어도 빈 저장소로 시작한다", () => {
   assert.equal(store.recent({ limit: 5 }).length, 0);
   assert.equal(store.stats().sessions, 0);
 });
+
+test("실시간 알림 시각을 세션에 적고, 모르는 알림 방식은 기본값으로", () => {
+  const dir = tmpDir();
+  const store = createStore({ dir, now: () => 2_000_000 });
+  const session = store.startSession({ member, live: { liveId: "L1", openAt: 900_000 }, at: 900_000 });
+  assert.deepEqual(session.realtime, { lastAt: 0, count: 0 });
+
+  store.markRealtime(session.id, 1_500_000);
+  store.markRealtime(session.id, 1_800_000);
+  const marked = store.getSession(session.id);
+  assert.deepEqual(marked.realtime, { lastAt: 1_800_000, count: 2 });
+  assert.equal(store.stats().realtime, 2);
+
+  store.setGuild("5", { channelId: "55", members: "all", mode: "이상한값" });
+  assert.equal(store.guild("5").mode, "realtime_and_instant");
+  store.setGuild("6", { channelId: "66", members: "all", mode: "realtime" });
+  assert.equal(store.guild("6").mode, "realtime");
+
+  store.flush({ force: true });
+  const again = createStore({ dir });
+  assert.deepEqual(again.getSession(session.id).realtime, { lastAt: 1_800_000, count: 2 });
+});

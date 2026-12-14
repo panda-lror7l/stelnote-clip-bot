@@ -185,6 +185,7 @@ function pageBody(ctx) {
     <div class="card"><div class="k">방송 중</div><div class="v">${body.collector.live}명</div></div>
     <div class="card"><div class="k">저장된 방송</div><div class="v">${body.store.sessions}</div></div>
     <div class="card"><div class="k">하이라이트</div><div class="v">${body.store.withVideo}</div></div>
+    <div class="card"><div class="k">실시간 알림</div><div class="v">${Number(body.store.realtime) || 0}</div></div>
     <div class="card"><div class="k">메모리</div><div class="v">${body.memory.rssMb}MB</div></div>
     <div class="card"><div class="k">디스코드</div><div class="v">${body.discord ? "연결" : "대기"}</div></div>
   </div>

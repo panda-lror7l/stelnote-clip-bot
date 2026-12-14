@@ -7,6 +7,7 @@
 
 import { MEMBERS, findMember } from "./members.js";
 import { videoUrl } from "./chzzk.js";
+import { MODE_CHOICES, MODE_DEFAULT, MODE_LABEL, modeSendsRealtime } from "./modes.js";
 import { kstDateTime, stamp, oneLine } from "./util.js";
 
 export const MEMBER_CHOICES = [
@@ -14,17 +15,7 @@ export const MEMBER_CHOICES = [
   ...MEMBERS.map((m) => ({ name: m.name, value: m.id })),
 ];
 
-export const MODE_CHOICES = [
-  { name: "방송 끝나면 바로", value: "instant" },
-  { name: "아침에 한 번", value: "morning" },
-  { name: "둘 다", value: "both" },
-];
-
-export const MODE_LABEL = {
-  instant: "방송 끝나면 바로",
-  morning: "아침에 한 번",
-  both: "방송 끝나면 바로 + 아침",
-};
+export { MODE_CHOICES, MODE_LABEL };
 
 export function commandDefinitions() {
   return [
@@ -55,7 +46,7 @@ export function commandDefinitions() {
             {
               type: 3,
               name: "알림",
-              description: "언제 보낼지 (기본: 방송 끝나면 바로)",
+              description: "언제 보낼지 (기본: 실시간 + 방종 요약)",
               required: false,
               choices: MODE_CHOICES,
             },
@@ -137,7 +128,7 @@ export function describeSettings(guild) {
     `**하이라이트 설정**`,
     `· 보낼 채널 · <#${guild.channelId}>`,
     `· 멤버 · ${names}`,
-    `· 알림 · ${MODE_LABEL[guild.mode] || MODE_LABEL.instant}`,
+    `· 알림 · ${MODE_LABEL[guild.mode] || MODE_LABEL[MODE_DEFAULT]}`,
   ].join("\n");
 }
 
@@ -152,6 +143,7 @@ export function describeStatus({ collector, store, now = Date.now() }) {
     `· 방송 중 · ${live.length}명${live.length ? ` (${live.map((m) => m.name).join(", ")})` : ""}`,
     `· 마지막 확인 · ${status.lastPollAt ? kstDateTime(status.lastPollAt) : "아직"}`,
     `· 저장된 방송 · ${stats.sessions}개 · 하이라이트 있는 방송 ${stats.withVideo}개`,
+    `· 실시간 알림 · ${Number(stats.realtime) || 0}회`,
     `· 이 서버 설정 · ${store.guilds().length ? "켜짐" : "없음"}`,
   ];
   if (status.lastPollError) lines.push(`· 최근 오류 · ${oneLine(status.lastPollError, 120)}`);
@@ -196,13 +188,16 @@ export async function handleCommand({ interaction, store, collector, log = () =>
         ephemeral: true,
       });
     }
-    const mode = interaction.options.getString("알림") || "instant";
+    const mode = interaction.options.getString("알림") || MODE_DEFAULT;
     const saved = store.setGuild(guildId, { channelId: channel ? channel.id : "", members, mode });
     if (!saved) {
       return interaction.reply({ content: "채널을 찾지 못했어요. 다시 한 번 골라 주세요.", ephemeral: true });
     }
     log(`[clip] 설정 저장 — 길드 ${guildId} · ${saved.channelId} · ${JSON.stringify(saved.members)} · ${saved.mode}`);
-    return interaction.reply({ content: `${describeSettings(saved)}\n\n이제 방송이 끝나면 알려드릴게요.`, ephemeral: true });
+    const tail = modeSendsRealtime(saved.mode)
+      ? "이제 생방 중 채팅이 터지면 바로 알려드릴게요."
+      : "이제 방송이 끝나면 알려드릴게요.";
+    return interaction.reply({ content: `${describeSettings(saved)}\n\n${tail}`, ephemeral: true });
   }
 
   if (sub === "보기") {

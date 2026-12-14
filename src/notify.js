@@ -1,12 +1,14 @@
 // 디스코드로 보내는 메시지 만들기·보내기.
 //
 //   · 방송이 끝나고 다시보기가 붙으면 그 방송의 피크 TOP 5를 시점 링크로 보낸다.
+//   · 생방 중 채팅이 터지면 그 자리에서 실시간 임베드 하나를 보낸다.
 //   · 아침 요약은 어제 방송을 멤버별로 묶어 한 번에 보낸다.
 //   · 구독 설정이 없는 서버, 고르지 않은 멤버, 이미 보낸 세션은 건너뛴다(재시작해도 두 번 가지 않는다).
 
 import { findMember, colorInt } from "./members.js";
 import { videoUrl } from "./chzzk.js";
-import { kstDate, kstDateTime, stamp, oneLine } from "./util.js";
+import { modeSendsRealtime, modeSendsSession } from "./modes.js";
+import { kstDate, kstDateTime, stamp, oneLine, humanDuration } from "./util.js";
 
 const MAX_EMBEDS = 5;
 
@@ -37,6 +39,34 @@ export function buildHighlightEmbed(member, session, { top = 5 } = {}) {
 /** 방송 한 건 -> 알림 본문. */
 export function buildSessionPayload(member, session, options = {}) {
   return { embeds: [buildHighlightEmbed(member, session, options)], allowed_mentions: { parse: [] } };
+}
+
+/** 생방 중 지금 터진 순간 -> 임베드. */
+export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.now() } = {}) {
+  const openAt = Number(session && session.openAt) || 0;
+  const elapsedSec = openAt ? Math.max(0, Math.floor((Number(now) - openAt) / 1000)) : 0;
+  const ratio = Number(summary.ratio) || 0;
+  const perMin = Math.max(0, Math.round(Number(summary.perMin != null ? summary.perMin : summary.chatPerMin) || 0));
+  const laughShare = Number(summary.laughShare) || 0;
+  const donations = Math.max(0, Math.floor(Number(summary.donations) || 0));
+
+  const lines = [`**지금 채팅이 확 터졌어요.**`, `· 평소의 ${ratio.toFixed(1)}배 · 분당 ${perMin}건`];
+  lines.push(`· ㅋㅋ ${Math.round(laughShare * 100)}%${donations ? ` · 후원 ${donations}건` : ""}`);
+  if (elapsedSec) lines.push(`· 방송 시작 후 ${humanDuration(elapsedSec)}`);
+
+  return {
+    author: { name: `${member.name} · 지금 하이라이트` },
+    title: oneLine((session && session.title) || "방송 중", 240),
+    url: `https://chzzk.naver.com/live/${member.channelId}`,
+    color: colorInt(member.color),
+    description: lines.join("\n"),
+    footer: { text: "비공식 팬 도구 · 실시간 화력 감지" },
+  };
+}
+
+/** 생방 실시간 알림 본문. */
+export function buildRealtimePayload(member, event = {}) {
+  return { embeds: [buildRealtimeEmbed(member, event)], allowed_mentions: { parse: [] } };
 }
 
 /** 아침 요약 — 어제 방송을 멤버별로 묶어 임베드 최대 5개. */
@@ -90,7 +120,7 @@ export async function notifySession({ client, store, session, top = 5, log = () 
   const payload = buildSessionPayload(member, session, { top });
   let sent = 0;
   for (const guild of store.guilds()) {
-    if (guild.mode === "morning") continue;
+    if (!modeSendsSession(guild.mode)) continue;
     if (!guildWantsMember(guild, member.id)) continue;
     if ((session.notified || {})[guild.id]) continue;
     const channel = await resolveChannel(client, guild.channelId);
@@ -104,6 +134,33 @@ export async function notifySession({ client, store, session, top = 5, log = () 
       sent += 1;
     } catch (error) {
       log(`[clip] ${guild.id} 전송 실패 — ${error && error.message ? error.message : error}`);
+    }
+  }
+  return sent;
+}
+
+/**
+ * 생방 중 터진 순간을 실시간 알림으로 구독한 서버들에 보낸다. 같은 방송의 쿨타임은 부르는 쪽이 지킨다.
+ * @returns {Promise<number>} 보낸 채널 수
+ */
+export async function notifyRealtime({ client, store, event, log = () => {} }) {
+  if (!client || !event || !event.member) return 0;
+  const member = findMember(event.member.id) || event.member;
+  const payload = buildRealtimePayload(member, event);
+  let sent = 0;
+  for (const guild of store.guilds()) {
+    if (!modeSendsRealtime(guild.mode)) continue;
+    if (!guildWantsMember(guild, member.id)) continue;
+    const channel = await resolveChannel(client, guild.channelId);
+    if (!channel) {
+      log(`[clip] ${guild.id} 채널(${guild.channelId})을 찾지 못했어요`);
+      continue;
+    }
+    try {
+      await channel.send(payload);
+      sent += 1;
+    } catch (error) {
+      log(`[clip] ${guild.id} 실시간 알림 실패 — ${error && error.message ? error.message : error}`);
     }
   }
   return sent;

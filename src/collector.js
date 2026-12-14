@@ -8,7 +8,8 @@
 import { fetchLiveStatus, fetchChatAccessToken } from "./chzzk.js";
 import { openChat } from "./chat.js";
 import { createSpikeDetector, isLaugh, isQuestion, FIRE_DEFAULTS } from "./fire.js";
-import { buildLiveStats, liveRow, MAX_WINDOWS } from "./livestats.js";
+import { buildLiveStats, liveRow, windowSummary, MAX_WINDOWS } from "./livestats.js";
+import { checkRealtime, REALTIME_DEFAULTS } from "./realtime.js";
 
 export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
@@ -25,12 +26,15 @@ export function createCollector({
   fetchImpl = fetch,
   openChatImpl = openChat,
   now = Date.now,
+  wantsRealtime = () => false,
+  onRealtime = null,
 } = {}) {
   const members = Array.isArray(config.members) ? config.members : [];
   const pollMs = Number(config.pollMs) || POLL_MS;
   const windowSec = Number(config.windowSec) || WINDOW_SEC;
   const connectRetryMs = Number(config.connectRetryMs) || CONNECT_RETRY_MS;
   const fireOptions = { ...FIRE_DEFAULTS, windowSec, ...(config.fire || {}) };
+  const realtimeOptions = { ...REALTIME_DEFAULTS, windowSec, ...(config.realtime || {}) };
 
   const states = new Map();
   for (const member of members) {
@@ -105,10 +109,38 @@ export function createCollector({
       if (state.stats.windows.length > MAX_WINDOWS) state.stats.windows.splice(0, state.stats.windows.length - MAX_WINDOWS);
     }
     const peak = state.detector.push({ at, ...bucket });
-    if (!peak) return null;
-    const saved = store.addPeak(state.session.id, peak);
-    log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - Number(state.session.openAt)) / 1000)}초`);
+    let saved = null;
+    if (peak) {
+      saved = store.addPeak(state.session.id, peak);
+      log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - Number(state.session.openAt)) / 1000)}초`);
+    }
+    realtimeAlert(state, at);
     return saved;
+  }
+
+  /** 생방 중 지금 숫자가 기준을 넘으면 한 번 알린다(같은 방송은 쿨타임 동안 가만히). */
+  function realtimeAlert(state, at) {
+    if (!state.session || !state.stats) return null;
+    if (!wantsRealtime(state.member.id)) return null;
+    const summary = windowSummary(state.stats.windows, { now: at, windowSec });
+    const lastAt = Number((state.session.realtime && state.session.realtime.lastAt) || 0);
+    const hit = checkRealtime(summary, { lastAt, now: at, config: realtimeOptions });
+    if (!hit) return null;
+
+    store.markRealtime(state.session.id, at);
+    const event = { member: state.member, session: state.session, live: state.live, summary: hit, at };
+    log(`[clip] ⚡ 실시간 ${state.member.name} · 평소의 ${hit.ratio}배 · 분당 ${hit.perMin}건`);
+    if (typeof onRealtime === "function") {
+      try {
+        const result = onRealtime(event);
+        if (result && typeof result.catch === "function") {
+          result.catch((error) => log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`));
+        }
+      } catch (error) {
+        log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`);
+      }
+    }
+    return hit;
   }
 
   function onMessages(state, messages) {
@@ -321,6 +353,6 @@ export function createCollector({
     liveStats,
     flushMember,
     states,
-    config: { pollMs, windowSec, fireOptions },
+    config: { pollMs, windowSec, fireOptions, realtimeOptions },
   };
 }

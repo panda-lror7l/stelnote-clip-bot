@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES } from "../src/commands.js";
+import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES, MODE_CHOICES } from "../src/commands.js";
 
 test("명령어 정의 — 디스코드가 받는 모양", () => {
   const commands = commandDefinitions();
@@ -54,11 +54,24 @@ test("설정 문구", () => {
   assert.match(text, /<#123456789012345678>/);
   assert.match(text, /아라하시 타비/);
   assert.match(text, /아카네 리제/);
-  assert.match(text, /방송 끝나면 바로 \+ 아침/);
+  assert.match(text, /방종 직후 \+ 아침/);
 
   const all = describeSettings({ id: "1", channelId: "1", members: "all", mode: "instant" });
   assert.match(all, /전체 멤버/);
+  assert.match(all, /방종 직후/);
   assert.match(describeSettings(null), /아직 설정이 없어요/);
+});
+
+test("알림 시점 선택지 — 다섯 가지, 실시간이 기본", () => {
+  const settings = commandDefinitions()[0].options.find((o) => o.name === "설정");
+  const modeOption = settings.options.find((o) => o.name === "알림");
+  assert.equal(modeOption.choices.length, 5);
+  assert.deepEqual(
+    modeOption.choices.map((c) => c.value),
+    ["realtime_and_instant", "realtime", "instant", "both", "morning"]
+  );
+  assert.equal(MODE_CHOICES.length, 5);
+  assert.match(describeSettings({ id: "1", channelId: "1", members: "all", mode: "realtime_and_instant" }), /실시간 \+ 방종 요약/);
 });
 
 test("최근 목록 문구 — 시점 링크가 들어간다", () => {

@@ -45,4 +45,14 @@ test("createConfig — 포트·감시 인원·임계값", () => {
   assert.equal(config.topPeaks, 5, "5개를 넘기지 않는다");
   assert.equal(config.digestHour, 9);
   assert.equal(config.discordToken, "");
+  assert.equal(config.realtime.ratio, 2.8);
+  assert.equal(config.realtime.minPerMin, 30);
+  assert.equal(config.realtime.cooldownMs, 300000);
+});
+
+test("실시간 알림 기준은 환경변수로 바꾼다", () => {
+  const config = createConfig({ REALTIME_RATIO: "3.5", REALTIME_MIN_PER_MIN: "80", REALTIME_COOLDOWN_MS: "600000" });
+  assert.equal(config.realtime.ratio, 3.5);
+  assert.equal(config.realtime.minPerMin, 80);
+  assert.equal(config.realtime.cooldownMs, 600000);
 });

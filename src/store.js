@@ -8,6 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeMode } from "./modes.js";
 
 export const STORE_VERSION = 1;
 export const MAX_SESSIONS = 400;
@@ -37,7 +38,7 @@ function emptySettings() {
     version: STORE_VERSION,
     guilds: {},
     members: {},
-    counters: { sessions: 0, peaks: 0, posts: 0, digests: 0 },
+    counters: { sessions: 0, peaks: 0, posts: 0, digests: 0, realtime: 0 },
     savedAt: 0,
   };
 }
@@ -51,7 +52,7 @@ function normalizeGuild(raw) {
   const channelId = String(raw.channelId || "").replace(/\D/g, "");
   if (!channelId) return null;
   const members = raw.members === "all" ? "all" : (Array.isArray(raw.members) ? raw.members.map(String) : "all");
-  const mode = ["instant", "morning", "both"].includes(raw.mode) ? raw.mode : "instant";
+  const mode = normalizeMode(raw.mode);
   return {
     channelId,
     members,
@@ -222,6 +223,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       lastTryAt: 0,
       notified: {},
       digest: {},
+      realtime: { lastAt: 0, count: 0 },
       createdAt: now(),
     };
     sessions.unshift(session);
@@ -323,6 +325,18 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     touchSessions();
   }
 
+  /** 생방 중 실시간 알림을 보낸 시각을 적는다(같은 방송 쿨타임 기준). */
+  function markRealtime(sessionId, at) {
+    const session = getSession(sessionId);
+    if (!session) return null;
+    const before = session.realtime || {};
+    session.realtime = { lastAt: Number(at) || now(), count: (Number(before.count) || 0) + 1 };
+    settings.counters.realtime = (Number(settings.counters.realtime) || 0) + 1;
+    touchSessions();
+    touchSettings();
+    return session;
+  }
+
   /** 최근 세션(최신순). */
   function recent({ memberId = "", limit = 10, since = 0 } = {}) {
     const rows = [];
@@ -363,6 +377,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       peaks: Number(settings.counters.peaks) || 0,
       guilds: Object.keys(settings.guilds).length,
       digests: Number(settings.counters.digests) || 0,
+      realtime: Number(settings.counters.realtime) || 0,
     };
   }
 
@@ -386,6 +401,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     setVideo,
     markNotified,
     markDigested,
+    markRealtime,
     recent,
     digestTargets,
     bumpCounter,
