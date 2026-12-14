@@ -76,6 +76,12 @@ export function createConfig(env = process.env) {
     host: String(env.HOST || "0.0.0.0"),
     dataDir: dataDirOf(env),
     discordToken: String(env.DISCORD_TOKEN || "").trim(),
+    // /제보 — 표와 채널 자리는 여기에만 둔다(로그·화면에 찍지 않는다).
+    report: {
+      channelId: String(env.REPORT_CHANNEL_ID || "").trim(),
+      notionToken: String(env.NOTION_TOKEN || "").trim(),
+      notionTableId: String(env.NOTION_FEEDBACK_TABLE_ID || "").trim(),
+    },
     members,
     pollMs: clampInt(env.POLL_MS, 20000, 600000, 60000),
     windowSec: clampInt(env.WINDOW_SEC, 5, 60, 10),

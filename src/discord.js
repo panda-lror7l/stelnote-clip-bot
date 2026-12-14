@@ -2,10 +2,11 @@
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
+import { handleReport } from "./report.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
-/** 서버마다 명령어를 바로 등록한다(전역 등록은 반영까지 한 시간쯤 걸린다). */
+/** 서버마다 명령어를 바로 등록하고, 새로 들어온 서버에도 바로 뜨도록 전역으로도 한 번 등록한다. */
 export async function registerCommands(client, log = () => {}) {
   const body = commandDefinitions();
   for (const guild of client.guilds.cache.values()) {
@@ -15,6 +16,14 @@ export async function registerCommands(client, log = () => {}) {
     } catch (error) {
       log(`[discord] ${guild.name} 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
     }
+  }
+  try {
+    if (client.application) {
+      await client.application.commands.set(body);
+      log("[discord] 전역 명령어 등록");
+    }
+  } catch (error) {
+    log(`[discord] 전역 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
   }
 }
 
@@ -59,7 +68,21 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
       }
       return;
     }
-    if (!interaction.isChatInputCommand() || interaction.commandName !== "하이라이트") return;
+    if (!interaction.isChatInputCommand()) return;
+    if (interaction.commandName === "제보") {
+      try {
+        await handleReport({ interaction, config, log });
+      } catch (error) {
+        log(`[discord] 제보 처리 실패 — ${error && error.message ? error.message : error}`);
+        if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+          await interaction
+            .reply({ content: "제보를 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+    if (interaction.commandName !== "하이라이트") return;
     try {
       await handleCommand({ interaction, store, collector, log });
     } catch (error) {

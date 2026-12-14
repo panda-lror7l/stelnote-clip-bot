@@ -4,8 +4,10 @@
 //   /하이라이트 보기  최근 하이라이트
 //   /하이라이트 상태  지금 무엇을 감시하는지
 //   /하이라이트 끄기  이 서버 구독 해제
+//   /제보             버그·건의·문의를 운영자에게
 
 import { MEMBERS, findMember } from "./members.js";
+import { REPORT_BODY_MAX, REPORT_BODY_MIN, REPORT_CHOICES } from "./report.js";
 import { videoUrl } from "./chzzk.js";
 import { MODE_CHOICES, MODE_DEFAULT, MODE_LABEL, modeSendsRealtime } from "./modes.js";
 import { kstDateTime, stamp, oneLine } from "./util.js";
@@ -76,6 +78,28 @@ export function commandDefinitions() {
         },
         { type: 1, name: "상태", description: "지금 감시 중인 방송을 봐요" },
         { type: 1, name: "끄기", description: "이 서버에서 하이라이트 알림을 끄어요" },
+      ],
+    },
+    {
+      name: "제보",
+      description: "버그·건의·문의를 운영자에게 보내요",
+      dm_permission: false,
+      options: [
+        {
+          type: 3,
+          name: "내용",
+          description: "어떤 점이 불편했는지, 무엇을 바꾸면 좋을지 적어 주세요",
+          required: true,
+          min_length: REPORT_BODY_MIN,
+          max_length: REPORT_BODY_MAX,
+        },
+        {
+          type: 3,
+          name: "유형",
+          description: "제보 종류 (비우면 기타)",
+          required: false,
+          choices: REPORT_CHOICES,
+        },
       ],
     },
   ];
