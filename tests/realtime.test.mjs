@@ -126,3 +126,42 @@ test("구독한 서버에만 실시간 알림을 보낸다", async () => {
   assert.equal(sent[0].channel, "111");
   assert.equal(sent[0].payload.embeds[0].color, 0xa9e5ff);
 });
+
+test("방송 시작 10분 안에는 실시간 알림을 보내지 않는다", () => {
+  const now = Date.parse("2026-12-14T21:00:48+09:00");
+  const startedAt = Date.parse("2026-12-14T21:00:00+09:00");
+  assert.equal(REALTIME_DEFAULTS.warmupMs, 600000);
+
+  // 켠 지 48초 — 평소의 9배·분당 54건이어도 알리지 않는다(실제로 울렸던 자리).
+  assert.equal(
+    checkRealtime(summary({ chatPerMin: 54, baselinePerMin: 6, ratio: 9, windows: 6 }), { now, startedAt }),
+    null,
+    "48초 폭증은 알림이 아니다"
+  );
+
+  // 9분 59초도 그대로.
+  assert.equal(
+    checkRealtime(summary(), { now: startedAt + 599 * 1000, startedAt }),
+    null,
+    "599초 폭증도 알림이 아니다"
+  );
+
+  // 10분(600초)·경과 초를 직접 줘도 같다.
+  assert.equal(checkRealtime(summary(), { now: startedAt + 600 * 1000, elapsedSec: 599 }), null);
+  assert.ok(checkRealtime(summary(), { now: startedAt + 600 * 1000, startedAt }), "600초부터는 알린다");
+  assert.ok(checkRealtime(summary(), { now: startedAt + 600 * 1000, elapsedSec: 600 }));
+
+  // 방송 시작 시각을 모르면 예전처럼 숫자만 본다.
+  assert.ok(checkRealtime(summary(), { now }));
+});
+
+test("실시간 워밍업은 REALTIME_WARMUP_MS 로 바꾼다", () => {
+  const startedAt = Date.parse("2026-12-14T21:00:00+09:00");
+  const now = startedAt + 5 * 60 * 1000;
+  assert.equal(checkRealtime(summary(), { now, startedAt }), null, "기본 10분");
+  assert.ok(checkRealtime(summary(), { now, startedAt, config: { warmupMs: 0 } }), "끄면 바로 알린다");
+  assert.ok(checkRealtime(summary(), { now, startedAt, config: { warmupMs: 3 * 60 * 1000 } }), "3분으로 줄인다");
+  const late = startedAt + 12 * 60 * 1000;
+  assert.equal(checkRealtime(summary(), { now: late, startedAt, config: { warmupMs: 15 * 60 * 1000 } }), null);
+  assert.equal(checkRealtime(summary(), { now: late, startedAt }).elapsedSec, 720, "경과 초를 함께 돌려준다");
+});

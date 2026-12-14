@@ -7,6 +7,10 @@ import { clampInt } from "./util.js";
 
 export const VERSION = "0.1.0";
 
+/** 방송을 켜고 이만큼은 "워밍업" — 오프닝 인사·대기방 채팅이 터지는 구간이라 알림·클립 모두 건너뛴다. */
+export const DEFAULT_WARMUP_MS = 10 * 60 * 1000;
+export const MAX_WARMUP_MS = 6 * 60 * 60 * 1000;
+
 /** KEY=VALUE 한 줄짜리 .env 를 읽어 process.env 에 채운다(이미 있는 값은 두고). */
 export function loadEnvFile(file, env = process.env) {
   let text = "";
@@ -67,15 +71,21 @@ export function createConfig(env = process.env) {
     backfillEveryMs: clampInt(env.BACKFILL_EVERY_MS, 60000, 3600000, 300000),
     digestHour: clampInt(env.DIGEST_HOUR, 0, 23, 9),
     topPeaks: clampInt(env.TOP_PEAKS, 1, 5, 5),
+    // 방송 시작 후 워밍업(기본 10분). 실시간 알림과 클립 후보가 함께 이 값을 따른다.
+    warmupMs: clampInt(env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     fire: {
       ratio: Number(env.FIRE_RATIO) > 0 ? Number(env.FIRE_RATIO) : 3,
       minCount: clampInt(env.FIRE_MIN_COUNT, 3, 200, 8),
       cooldownMs: clampInt(env.FIRE_COOLDOWN_MS, 30000, 1800000, 180000),
+      // 방송 시작 후 이 시간 안에 찍힌 구간은 클립 후보에서 뺀다.
+      warmupMs: clampInt(env.CLIP_WARMUP_MS || env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     },
     realtime: {
       ratio: Number(env.REALTIME_RATIO) > 0 ? Number(env.REALTIME_RATIO) : 2.8,
       minPerMin: clampInt(env.REALTIME_MIN_PER_MIN, 5, 2000, 30),
       cooldownMs: clampInt(env.REALTIME_COOLDOWN_MS, 60000, 3600000, 300000),
+      // 방송 시작 후 이 시간이 지나기 전에는 실시간 급등 알림을 보내지 않는다.
+      warmupMs: clampInt(env.REALTIME_WARMUP_MS || env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     },
   };
 }

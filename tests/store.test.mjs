@@ -134,3 +134,31 @@ test("실시간 알림 시각을 세션에 적고, 모르는 알림 방식은 �
   const again = createStore({ dir });
   assert.deepEqual(again.getSession(session.id).realtime, { lastAt: 1_800_000, count: 2 });
 });
+
+test("addPeak 는 방송 시작 10분 안쪽 시점을 저장하지 않는다", () => {
+  const store = createStore({ dir: tmpDir() });
+  const openAt = Date.parse("2026-12-14T21:00:00+09:00");
+  const session = store.startSession({ member, live: { liveId: "L1", title: "방송", openAt }, at: openAt });
+  const peakAt = (sec) => ({
+    at: openAt + sec * 1000,
+    count: 40,
+    ratio: 5,
+    perMin: 240,
+    reason: `채팅 40건`,
+    score: 40,
+  });
+
+  assert.equal(store.addPeak(session.id, peakAt(48), { warmupSec: 600 }), null, "48초는 버린다");
+  assert.equal(store.addPeak(session.id, peakAt(599), { warmupSec: 600 }), null, "599초도 버린다");
+  assert.equal(store.getSession(session.id).peaks.length, 0);
+  assert.equal(store.stats().peaks, 0, "버린 피크는 누적에도 세지 않는다");
+
+  const saved = store.addPeak(session.id, peakAt(600), { warmupSec: 600 });
+  assert.ok(saved, "600초부터는 저장한다");
+  assert.equal(saved.offsetSec, 600);
+  assert.equal(store.getSession(session.id).peaks.length, 1);
+  assert.equal(store.stats().peaks, 1);
+
+  // 워밍업을 안 주면 예전처럼 다 저장한다(옛 호출 그대로).
+  assert.ok(store.addPeak(session.id, peakAt(10)));
+});

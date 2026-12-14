@@ -12,8 +12,19 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clip-bot-collector-"));
 }
 
-function liveFetch(status = "OPEN") {
+/** "2026-12-14 21:00:00" (KST) — 치지직 openDate 형식. */
+function kstText(ms) {
+  const d = new Date(Number(ms) + 9 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(
+    d.getUTCHours()
+  )}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+// 방송은 30분 전에 켜진 것으로 둔다 — 실제 시계를 쓰는 시험에서는 워밍업(10분)이 지난 상태.
+function liveFetch(status = "OPEN", { openAt } = {}) {
   return async (url) => {
+    const openDate = kstText(openAt || Date.now() - 30 * 60 * 1000);
     if (url.includes("/live-status")) {
       return {
         ok: true,
@@ -26,10 +37,10 @@ function liveFetch(status = "OPEN") {
                   liveTitle: "테스트 방송",
                   chatChannelId: "CH1",
                   liveId: "L1",
-                  openDate: "2026-12-14 21:00:00",
+                  openDate,
                   concurrentUserCount: 321,
                 }
-              : { status: "CLOSE", liveTitle: "테스트 방송", chatChannelId: "CH1", liveId: "L1", openDate: "2026-12-14 21:00:00" },
+              : { status: "CLOSE", liveTitle: "테스트 방송", chatChannelId: "CH1", liveId: "L1", openDate },
         }),
       };
     }
@@ -127,15 +138,22 @@ test("방송 상태를 못 보면 오류만 남기고 죽지 않는다", async (
 });
 
 /** 실시간 알림 시험대 — 시간을 직접 밀어 가며 10초 칸을 만든다. */
-function realtimeHarness({ realtime = {}, wants = true } = {}) {
+function realtimeHarness({
+  realtime = {},
+  fire = {},
+  config = {},
+  wants = true,
+  openAt = Date.parse("2026-12-14T20:50:00+09:00"),
+  startAt = Date.parse("2026-12-14T21:05:00+09:00"),
+} = {}) {
   const store = createStore({ dir: tmpDir() });
   const chat = fakeChat();
   const alerts = [];
-  let clock = Date.parse("2026-12-14T21:05:00+09:00");
+  let clock = startAt;
   const collector = createCollector({
     store,
-    config: { members: [tabi], windowSec: 10, realtime },
-    fetchImpl: liveFetch("OPEN"),
+    config: { members: [tabi], windowSec: 10, realtime, fire, ...config },
+    fetchImpl: liveFetch("OPEN", { openAt }),
     openChatImpl: chat.impl,
     now: () => clock,
     wantsRealtime: () => wants,
@@ -147,6 +165,14 @@ function realtimeHarness({ realtime = {}, wants = true } = {}) {
       collector.flushMember("tabi");
     }
   };
+  /** 시간만 건너뛴다(칸을 만들지 않고 대기). */
+  const skip = (seconds) => {
+    clock += Number(seconds) * 1000;
+  };
+  /** 방송 시작(startAt) 기준 몇 초인지로 시계를 맞춘다. */
+  const seek = (seconds) => {
+    clock = startAt + Number(seconds) * 1000;
+  };
   const talk = (count) => {
     for (let i = 0; i < count; i += 1) {
       chat.handlers.open.onMessage([{ kind: "chat", msg: i % 2 ? "ㅋㅋㅋㅋ" : "뭐해?" }]);
@@ -157,7 +183,7 @@ function realtimeHarness({ realtime = {}, wants = true } = {}) {
     clock += 10 * 1000;
     return collector.flushMember("tabi");
   };
-  return { store, collector, alerts, quiet, burst, now: () => clock };
+  return { store, collector, alerts, quiet, skip, seek, burst, now: () => clock };
 }
 
 test("생방 중 급등하면 실시간 알림을 한 번 보낸다", async () => {
@@ -213,4 +239,64 @@ test("기준에 못 미치면 실시간 알림을 보내지 않는다", async ()
   noGuild.burst(40);
   assert.equal(noGuild.alerts.length, 0, "구독한 서버가 없으면 들여다보지도 않는다");
   assert.equal(noGuild.store.stats().realtime, 0);
+});
+
+test("방송 시작 10분 워밍업 — 48초·9분58초 폭증은 알림도 클립도 아니다", async () => {
+  const start = Date.parse("2026-12-14T21:00:00+09:00");
+  const h = realtimeHarness({ openAt: start, startAt: start });
+  await h.collector.tick();
+  const sessionId = h.store.recent({ limit: 1 })[0].id;
+
+  // 방송 48초 — 켜자마자 오프닝 인사로 채팅이 몰린다(실제로 알림이 울렸던 자리).
+  h.quiet(4);
+  h.seek(38);
+  assert.equal(h.burst(40), null, "48초 폭증은 클립 후보가 아니다");
+  assert.equal(h.alerts.length, 0, "48초 폭증은 실시간 알림도 아니다");
+
+  // 9분 58초 — 아직 워밍업.
+  h.seek(588);
+  assert.equal(h.burst(40), null, "9분 58초 폭증도 후보가 아니다");
+  assert.equal(h.alerts.length, 0, "9분 58초 폭증도 알림이 아니다");
+  assert.equal(h.store.getSession(sessionId).peaks.length, 0);
+  assert.equal(h.store.stats().realtime, 0);
+
+  // 10분(600초)을 넘긴 뒤 폭증은 잡는다.
+  h.quiet(2);
+  const peak = h.burst(40);
+  assert.ok(peak, "10분이 지나면 클립 후보로 잡는다");
+  assert.equal(h.alerts.length, 1, "10분이 지나면 실시간 알림도 보낸다");
+  const session = h.store.getSession(sessionId);
+  assert.equal(session.peaks.length, 1);
+  assert.equal(session.peaks[0].offsetSec, 628, "저장된 피크는 방송 시작 후 628초 지점");
+  assert.ok(session.peaks[0].offsetSec >= 600);
+});
+
+test("워밍업은 WARMUP_MS 로 끄거나 늘릴 수 있다", async () => {
+  const start = Date.parse("2026-12-14T21:00:00+09:00");
+
+  // 0 이면 예전처럼 방송 초반에도 알린다.
+  const off = realtimeHarness({
+    openAt: start,
+    startAt: start,
+    realtime: { warmupMs: 0 },
+    fire: { warmupMs: 0 },
+  });
+  await off.collector.tick();
+  off.quiet(6);
+  off.burst(40);
+  assert.equal(off.alerts.length, 1, "워밍업을 끄면 방송 초반에도 알린다");
+
+  // 30분으로 늘리면 15분 지점은 아직 워밍업이다.
+  const longer = realtimeHarness({
+    openAt: start,
+    startAt: start,
+    realtime: { warmupMs: 1800000 },
+    fire: { warmupMs: 1800000 },
+  });
+  await longer.collector.tick();
+  longer.quiet(6);
+  longer.seek(900 - 10);
+  longer.quiet(2);
+  longer.burst(40);
+  assert.equal(longer.alerts.length, 0, "30분으로 늘리면 15분 지점은 아직 워밍업");
 });

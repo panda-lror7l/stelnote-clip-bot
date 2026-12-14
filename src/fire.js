@@ -8,6 +8,9 @@
 //   · 후원은 한 건을 donationBonus칸만큼 얹어 기준을 살짝 낮춘다.
 //   · 한 번 잡으면 cooldownMs(기본 3분) 동안 다시 잡지 않는다.
 //   · 방송당 topPeaks개까지만 남긴다(센 순서).
+//   · 방송 시작 후 warmupMs(기본 10분)가 지나기 전에 찍힌 칸은 후보로 남기지 않는다.
+//     오프닝 인사·대기방 채팅으로 터진 구간은 방송의 하이라이트가 아니라서다.
+//     (그 구간도 평소값을 쌓기 위해 기록에는 넣는다.)
 
 export const FIRE_DEFAULTS = {
   windowSec: 10,
@@ -18,6 +21,7 @@ export const FIRE_DEFAULTS = {
   cooldownMs: 180000,
   topPeaks: 5,
   donationBonus: 5,
+  warmupMs: 10 * 60 * 1000,
 };
 
 /** 평소량이 많은 방송은 "몇 배"가 잘 안 나온다 — 기준 배수를 조금 낮춘다(3.0 → 2.6 → 2.2). */
@@ -56,7 +60,7 @@ export function reasonOf({ ratio, perMin, laughShare, donations, count }) {
 }
 
 /**
- * 감지기 하나.
+ * 방송 하나를 감지하는 감지기.
  * @returns {{ push: Function, peaks: Function, state: Function, reset: Function, config: object }}
  */
 export function createSpikeDetector(options = {}) {
@@ -65,6 +69,7 @@ export function createSpikeDetector(options = {}) {
   let peaks = [];
   let lastFiredAt = 0;
   let windowCount = 0;
+  const warmupSec = Number.isFinite(Number(cfg.warmupMs)) ? Math.max(0, Math.ceil(Number(cfg.warmupMs) / 1000)) : 0;
 
   function reset() {
     history.length = 0;
@@ -75,7 +80,8 @@ export function createSpikeDetector(options = {}) {
 
   /**
    * 한 칸을 넣는다.
-   * @param {{at?: number, count?: number, laugh?: number, question?: number, donations?: number}} bucket
+   * @param {{at?: number, count?: number, laugh?: number, question?: number, donations?: number, elapsedSec?: number}} bucket
+   *   elapsedSec 은 방송 시작 후 지난 초. 주지 않으면 워밍업을 따지지 않는다.
    * @returns {null | object} 터졌으면 peak, 아니면 null
    */
   function push(bucket) {
@@ -84,10 +90,14 @@ export function createSpikeDetector(options = {}) {
     const laugh = Math.max(0, Math.floor(Number(bucket && bucket.laugh) || 0));
     const question = Math.max(0, Math.floor(Number(bucket && bucket.question) || 0));
     const donations = Math.max(0, Math.floor(Number(bucket && bucket.donations) || 0));
+    const elapsedGiven = Number(bucket && bucket.elapsedSec);
+    const elapsedSec =
+      bucket && bucket.elapsedSec != null && Number.isFinite(elapsedGiven) ? Math.max(0, Math.floor(elapsedGiven)) : null;
 
     // 조용하다가 갑자기 터지는 경우도 잡아야 하니 평소량은 최소 1로 둔다.
     const baseline = Math.max(1, median(history.slice(-cfg.baselineWindows)));
     const ready = history.length >= cfg.warmupWindows;
+    const inWarmup = elapsedSec != null && warmupSec > 0 && elapsedSec < warmupSec;
     const weighted = count + donations * cfg.donationBonus;
     const ratio = baseline > 0 ? weighted / baseline : 0;
     const perMin = Math.round((count * 60) / cfg.windowSec);
@@ -98,6 +108,7 @@ export function createSpikeDetector(options = {}) {
     windowCount += 1;
 
     if (!ready || weighted < cfg.minCount) return null;
+    if (inWarmup) return null;
     if (ratio < ratioFor(baseline, cfg.ratio)) return null;
     if (lastFiredAt && at - lastFiredAt < cfg.cooldownMs) return null;
 

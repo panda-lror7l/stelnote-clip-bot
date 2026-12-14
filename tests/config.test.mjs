@@ -56,3 +56,23 @@ test("실시간 알림 기준은 환경변수로 바꾼다", () => {
   assert.equal(config.realtime.minPerMin, 80);
   assert.equal(config.realtime.cooldownMs, 600000);
 });
+
+test("워밍업 기본값은 10분 — 실시간·클립이 같은 값을 쓴다", () => {
+  const config = createConfig({});
+  assert.equal(config.warmupMs, 600000);
+  assert.equal(config.realtime.warmupMs, 600000);
+  assert.equal(config.fire.warmupMs, 600000);
+});
+
+test("워밍업은 WARMUP_MS 하나로, 실시간·클립만 따로도 바꾼다", () => {
+  assert.equal(createConfig({ WARMUP_MS: "0" }).realtime.warmupMs, 0, "0 이면 워밍업 없음");
+  assert.equal(createConfig({ WARMUP_MS: "0" }).fire.warmupMs, 0);
+
+  const together = createConfig({ WARMUP_MS: "900000" });
+  assert.equal(together.realtime.warmupMs, 900000);
+  assert.equal(together.fire.warmupMs, 900000);
+
+  const split = createConfig({ WARMUP_MS: "900000", REALTIME_WARMUP_MS: "300000", CLIP_WARMUP_MS: "1800000" });
+  assert.equal(split.realtime.warmupMs, 300000);
+  assert.equal(split.fire.warmupMs, 1800000);
+});

@@ -244,10 +244,13 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
   }
 
   /** 피크 하나를 세션에 더한다. 방송당 MAX_PEAKS개만 남긴다. */
-  function addPeak(sessionId, peak) {
+  function addPeak(sessionId, peak, { warmupSec = 0 } = {}) {
     const session = getSession(sessionId);
     if (!session || !peak) return null;
     const offsetSec = Math.max(0, Math.floor((Number(peak.at) - Number(session.openAt)) / 1000));
+    // 방송 시작 직후(기본 10분) 구간은 오프닝 인사로 터지는 자리라 후보로 남기지 않는다.
+    const skipSec = Number.isFinite(Number(warmupSec)) ? Math.max(0, Math.floor(Number(warmupSec))) : 0;
+    if (skipSec > 0 && offsetSec < skipSec) return null;
     const row = {
       at: Number(peak.at) || now(),
       offsetSec,

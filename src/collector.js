@@ -15,6 +15,12 @@ export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
 export const CONNECT_RETRY_MS = 60 * 1000;
 
+/** 워밍업 ms -> 초(저장 단계에서 쓰는 값). */
+function warmupSecOf(warmupMs) {
+  const n = Number(warmupMs);
+  return Number.isFinite(n) ? Math.max(0, Math.ceil(n / 1000)) : 0;
+}
+
 function emptyBucket() {
   return { count: 0, laugh: 0, question: 0, donations: 0, donationAmount: 0 };
 }
@@ -104,15 +110,21 @@ export function createCollector({
     if (!state.session || !state.detector) return null;
     const bucket = takeBucket(state);
     const at = now();
+    const openAt = Number(state.session.openAt) || 0;
+    // 방송 시작(치지직 openDate) 후 지난 초 — 10분 워밍업을 재는 기준.
+    const elapsedSec = openAt ? Math.max(0, Math.floor((at - openAt) / 1000)) : null;
     if (state.stats) {
       state.stats.windows.push({ at, ...bucket });
       if (state.stats.windows.length > MAX_WINDOWS) state.stats.windows.splice(0, state.stats.windows.length - MAX_WINDOWS);
     }
-    const peak = state.detector.push({ at, ...bucket });
+    const peak = state.detector.push({ at, ...bucket, elapsedSec });
     let saved = null;
     if (peak) {
-      saved = store.addPeak(state.session.id, peak);
-      log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - Number(state.session.openAt)) / 1000)}초`);
+      // 감지기가 놓쳤더라도 저장 단계에서 한 번 더 막는다(방송 시작 10분 안쪽 구간은 후보가 아니다).
+      saved = store.addPeak(state.session.id, peak, { warmupSec: warmupSecOf(fireOptions.warmupMs) });
+      if (saved) {
+        log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - openAt) / 1000)}초`);
+      }
     }
     realtimeAlert(state, at);
     return saved;
@@ -124,7 +136,12 @@ export function createCollector({
     if (!wantsRealtime(state.member.id)) return null;
     const summary = windowSummary(state.stats.windows, { now: at, windowSec });
     const lastAt = Number((state.session.realtime && state.session.realtime.lastAt) || 0);
-    const hit = checkRealtime(summary, { lastAt, now: at, config: realtimeOptions });
+    const hit = checkRealtime(summary, {
+      lastAt,
+      now: at,
+      config: realtimeOptions,
+      startedAt: Number(state.session.openAt) || Number(state.stats.startedAt) || 0,
+    });
     if (!hit) return null;
 
     store.markRealtime(state.session.id, at);
