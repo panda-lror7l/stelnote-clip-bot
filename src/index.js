@@ -19,6 +19,15 @@ const log = (...args) => console.log(new Date().toISOString(), ...args);
 const config = createConfig();
 const store = createStore({ dir: config.dataDir, log });
 let client = null;
+// 디스코드 연결 상태 — 끊겨도 스스로 다시 붙고, 그동안 무엇이 막혔는지 /health 에 남긴다.
+const botState = { connected: false, loginAttempts: 0, lastLoginAt: 0, lastLoginError: "", userTag: "" };
+const botStatus = () => ({
+  connected: Boolean(client && client.isReady && client.isReady()),
+  loginAttempts: Number(botState.loginAttempts) || 0,
+  lastLoginAt: Number(botState.lastLoginAt) || 0,
+  lastLoginError: botState.lastLoginError || "",
+  userTag: botState.userTag || "",
+});
 
 const collector = createCollector({
   store,
@@ -44,7 +53,8 @@ const ctx = {
   config,
   startedAt,
   log,
-  discordReady: () => Boolean(client && client.isReady && client.isReady()),
+  discordReady: () => botStatus().connected,
+  discordStatus: botStatus,
 };
 const server = createHttpServer(ctx);
 server.on("error", (error) => log(`[http] 서버 오류 — ${error && error.message ? error.message : error}`));
@@ -120,10 +130,11 @@ if (typeof beatTimer.unref === "function") beatTimer.unref();
 
 if (config.discordToken) {
   try {
-    client = await startDiscordBot({ store, collector, config, log });
+    // 로그인은 뒤에서 계속 시도한다 — 네트워크가 끊겨도 수집·상태 서버는 먼저 돌아간다.
+    client = startDiscordBot({ store, collector, config, log, state: botState });
   } catch (error) {
     client = null;
-    log(`[discord] 로그인하지 못했어요 — ${error && error.message ? error.message : error}`);
+    log(`[discord] 봇을 켜지 못했어요 — ${error && error.message ? error.message : error}`);
     log("[discord] 수집·다시보기·상태 서버는 그대로 돌아가요");
   }
 } else {

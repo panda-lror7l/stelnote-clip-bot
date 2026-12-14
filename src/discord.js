@@ -1,4 +1,9 @@
 // 디스코드 봇 기동 — DISCORD_TOKEN 이 있을 때만 부른다.
+//
+//   네트워크가 잠깐 끊겨도 스스로 다시 붙도록 두 겹으로 받쳐 둔다.
+//     ① 시작할 때 login 이 실패하면 15초→5분까지 간격을 늘려 가며 계속 다시 시도
+//     ② 붙은 뒤에도 2분 넘게 연결이 없으면 클라이언트를 정리하고 새로 로그인
+//   토큰이 틀린 경우(401·403)만 다시 시도하지 않는다.
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
@@ -6,28 +11,47 @@ import { handleReport } from "./report.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
-/** 서버마다 명령어를 바로 등록한다(전역 등록은 반영까지 한 시간쯤 걸리고, 서버 명령과 이름이 겹쳐 목록에 두 번 보인다). */
-export async function registerCommands(client, log = () => {}) {
-  const body = commandDefinitions();
-  for (const guild of client.guilds.cache.values()) {
-    try {
-      await guild.commands.set(body);
-      log(`[discord] ${guild.name} 명령어 등록`);
-    } catch (error) {
-      log(`[discord] ${guild.name} 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
-    }
-  }
+/** 로그인 재시도 간격 — 마지막 값(5분)을 계속 쓴다. */
+export const LOGIN_RETRY_MS = [15 * 1000, 30 * 1000, 60 * 1000, 120 * 1000, 300 * 1000];
+/** 붙은 뒤 이만큼 연결이 없으면 새로 로그인한다. */
+export const CONNECTION_GRACE_MS = 2 * 60 * 1000;
+/** 연결을 살피는 주기. */
+export const CONNECTION_CHECK_MS = 60 * 1000;
+
+const defaultWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const describe = (error) => (error && error.message ? error.message : String(error));
+
+/** n번째 재시도(0부터) 전에 기다릴 시간. */
+export function loginRetryDelay(attempt) {
+  const i = Math.min(Math.max(Number(attempt) || 0, 0), LOGIN_RETRY_MS.length - 1);
+  return LOGIN_RETRY_MS[i];
+}
+
+/** 다시 시도해도 결과가 같은 오류(토큰이 틀림·권한 없음). */
+export function isFatalLoginError(error) {
+  const status = Number((error && (error.status || error.httpStatus)) || 0);
+  if (status === 401 || status === 403) return true;
+  return /invalid token|tokeninvalid|unauthorized/i.test(describe(error));
+}
+
+/** 상태를 남길 곳이 있으면 조용히 적어 둔다(없으면 그냥 넘어감). */
+function remember(state, patch) {
+  if (!state || typeof state !== "object") return;
+  Object.assign(state, patch);
 }
 
 /**
- * 봇을 켠다. 토큰이 틀리면 던진다 — 부르는 쪽이 수집만 계속 돌린다.
- * @returns {Promise<Client>}
+ * 봇을 켠다. 로그인은 기다리지 않고 뒤에서 계속 시도한다 — 수집·다시보기·상태 서버는
+ * 디스코드와 상관없이 먼저 돌아야 하기 때문이다.
+ * @returns {Client}
  */
-export async function startDiscordBot({ store, collector, config, log = () => {} }) {
+export function startDiscordBot({ store, collector, config, log = () => {}, state = null, wait = defaultWait, checkMs = CONNECTION_CHECK_MS, graceMs = CONNECTION_GRACE_MS }) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  const token = config.discordToken;
 
   client.once(Events.ClientReady, async (ready) => {
     log(`[discord] 로그인 — ${ready.user.tag} · 서버 ${ready.guilds.cache.size}곳`);
+    remember(state, { connected: true, readyAt: Date.now(), userTag: ready.user.tag, guilds: ready.guilds.cache.size });
     try {
       ready.user.setPresence({
         activities: [{ name: PRESENCE, type: ActivityType.Watching }],
@@ -44,9 +68,18 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
       await guild.commands.set(commandDefinitions());
       log(`[discord] ${guild.name} 명령어 등록`);
     } catch (error) {
-      log(`[discord] ${guild.name} 명령어 등록 실패 — ${error && error.message ? error.message : error}`);
+      log(`[discord] ${guild.name} 명령어 등록 실패 — ${describe(error)}`);
     }
   });
+
+  client.on(Events.ShardDisconnect, (event) => {
+    remember(state, { connected: false });
+    log(`[discord] 연결이 끊겼어요 — ${event && event.code ? event.code : "-"} · 다시 붙어 볼게요`);
+  });
+  client.on(Events.ShardReconnecting, () => log("[discord] 다시 연결하는 중이에요"));
+  client.on(Events.ShardResume, (_shard, replayed) =>
+    log(`[discord] 연결을 되찾았어요${replayed ? ` (놓친 이벤트 ${replayed}건 다시 받음)` : ""}`)
+  );
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isAutocomplete()) {
@@ -65,7 +98,7 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
       try {
         await handleReport({ interaction, config, log });
       } catch (error) {
-        log(`[discord] 제보 처리 실패 — ${error && error.message ? error.message : error}`);
+        log(`[discord] 제보 처리 실패 — ${describe(error)}`);
         if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
           await interaction
             .reply({ content: "제보를 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true })
@@ -78,7 +111,7 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
     try {
       await handleCommand({ interaction, store, collector, log });
     } catch (error) {
-      log(`[discord] 명령 처리 실패 — ${error && error.message ? error.message : error}`);
+      log(`[discord] 명령 처리 실패 — ${describe(error)}`);
       if (interaction.isRepliable() && !interaction.replied) {
         await interaction
           .reply({ content: "처리하다 문제가 생겼어요. 잠시 뒤 다시 불러 주세요.", ephemeral: true })
@@ -88,9 +121,112 @@ export async function startDiscordBot({ store, collector, config, log = () => {}
   });
 
   client.on(Events.Error, (error) => {
-    log(`[discord] 오류 — ${error && error.message ? error.message : error}`);
+    remember(state, { lastError: describe(error) });
+    log(`[discord] 오류 — ${describe(error)}`);
   });
 
-  await client.login(config.discordToken);
+  const connect = async () => {
+    const ok = await loginUntilReady({ client, token, log, wait, state });
+    if (ok) return;
+    log("[discord] 디스코드에 붙지 못했어요 — 수집·다시보기·상태 서버만 돌아가요");
+  };
+  void connect();
+
+  const down = { since: 0 };
+  const tick = () => {
+    void checkConnection({ client, token, log, wait, state, down, graceMs }).catch((error) => {
+      log(`[discord] 연결 확인 중 오류 — ${describe(error)}`);
+    });
+  };
+  const timer = setInterval(tick, checkMs);
+  if (typeof timer.unref === "function") timer.unref();
+
   return client;
+}
+
+/**
+ * 로그인이 될 때까지 다시 시도한다. 토큰이 틀리면 한 번에 그친다.
+ * @returns {Promise<boolean>} 붙었으면 true
+ */
+export async function loginUntilReady({ client, token, log = () => {}, wait = defaultWait, state = null, attempts = Infinity, now = Date.now }) {
+  const total = Number.isFinite(attempts) ? Math.max(1, Math.floor(attempts)) : Infinity;
+  for (let attempt = 0; attempt < total; attempt += 1) {
+    remember(state, { loginAttempts: (Number(state && state.loginAttempts) || 0) + 1 });
+    try {
+      await client.login(token);
+      remember(state, { connected: true, lastLoginAt: now(), lastLoginError: "" });
+      return true;
+    } catch (error) {
+      const message = describe(error);
+      remember(state, { connected: false, lastLoginError: message });
+      if (isFatalLoginError(error)) {
+        log(`[discord] 토큰이 올바르지 않아 다시 시도하지 않아요 — ${message}`);
+        return false;
+      }
+      if (attempt + 1 >= total) {
+        log(`[discord] 로그인하지 못했어요 — ${message}`);
+        return false;
+      }
+      log(`[discord] 로그인하지 못했어요 — ${message} · ${Math.round(loginRetryDelay(attempt) / 1000)}초 뒤 다시 시도`);
+      await wait(loginRetryDelay(attempt));
+    }
+  }
+  return false;
+}
+
+/**
+ * 연결이 살아 있는지 살피고, 오래 끊겨 있으면 새로 로그인한다.
+ * @returns {Promise<"ready"|"grace"|"reconnecting"|"reconnected"|"failed">}
+ */
+export async function checkConnection({
+  client,
+  token,
+  log = () => {},
+  wait = defaultWait,
+  state = null,
+  down = { since: 0 },
+  now = Date.now,
+  graceMs = CONNECTION_GRACE_MS,
+}) {
+  const ready = Boolean(client && typeof client.isReady === "function" && client.isReady());
+  if (ready) {
+    down.since = 0;
+    remember(state, { connected: true });
+    return "ready";
+  }
+  remember(state, { connected: false });
+  if (!down.since) {
+    down.since = now();
+    return "grace";
+  }
+  if (now() - down.since < graceMs) return "grace";
+  if (down.reconnecting) return "reconnecting";
+
+  down.reconnecting = true;
+  try {
+    log(`[discord] ${Math.round((now() - down.since) / 1000)}초째 연결이 없어 다시 로그인해 볼게요`);
+    try {
+      client.destroy();
+    } catch (e) {
+      // 이미 정리됐으면 그만.
+    }
+    const ok = await loginUntilReady({ client, token, log, wait, state, attempts: 1, now });
+    if (ok) down.since = 0;
+    return ok ? "reconnected" : "failed";
+  } finally {
+    down.reconnecting = false;
+  }
+}
+
+/** 서버마다 명령어를 바로 등록한다(전역 등록은 반영까지 한 시간쯤 걸리고, 서버 명령과 이름이 겹쳐 목록에 두 번 보인다). */
+export async function registerCommands(client, log = () => {}) {
+  const body = commandDefinitions();
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      await guild.commands.set(body);
+      log(`[discord] ${guild.name} 명령어 등록`);
+    } catch (error) {
+      log(`[discord] ${guild.name} 명령어 등록 실패 — ${describe(error)}`);
+    }
+  }
 }

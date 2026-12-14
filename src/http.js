@@ -76,6 +76,7 @@ function healthBody(ctx) {
     },
     store: stats,
     discord: Boolean(ctx.discordReady && ctx.discordReady()),
+    discordLogin: ctx.discordStatus ? ctx.discordStatus() : null,
   };
 }
 
@@ -187,7 +188,11 @@ function pageBody(ctx) {
     <div class="card"><div class="k">하이라이트</div><div class="v">${body.store.withVideo}</div></div>
     <div class="card"><div class="k">실시간 알림</div><div class="v">${Number(body.store.realtime) || 0}</div></div>
     <div class="card"><div class="k">메모리</div><div class="v">${body.memory.rssMb}MB</div></div>
-    <div class="card"><div class="k">디스코드</div><div class="v">${body.discord ? "연결" : "대기"}</div></div>
+    <div class="card"><div class="k">디스코드</div><div class="v">${body.discord ? "연결" : "대기"}</div>${
+      body.discord || !body.discordLogin || !body.discordLogin.loginAttempts
+        ? ""
+        : `<div class="muted" style="font-size:11px;margin-top:4px">재시도 ${body.discordLogin.loginAttempts}회</div>`
+    }</div>
   </div>
   <h2>지금 방송 중</h2>
   <table><thead><tr><th>멤버</th><th>방송</th><th class="num">시청자</th></tr></thead><tbody>${liveRows}</tbody></table>
