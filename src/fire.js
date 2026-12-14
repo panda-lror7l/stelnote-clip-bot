@@ -16,19 +16,21 @@ export const FIRE_DEFAULTS = {
   windowSec: 10,
   baselineWindows: 12,
   warmupWindows: 6,
-  ratio: 3,
-  minCount: 8,
+  ratio: 2.4,
+  minCount: 7,
   cooldownMs: 180000,
   topPeaks: 5,
   donationBonus: 5,
   warmupMs: 10 * 60 * 1000,
 };
 
-/** 평소량이 많은 방송은 "몇 배"가 잘 안 나온다 — 기준 배수를 조금 낮춘다(3.0 → 2.6 → 2.2). */
+/** 평소량이 많은 방송은 "몇 배"가 잘 안 나온다 — 기준 배수를 조금씩 낮춘다(2.4 → 2.0 → 1.8). */
 export function ratioFor(baseline, ratio = FIRE_DEFAULTS.ratio) {
-  const base = Number(ratio) || FIRE_DEFAULTS.ratio;
-  if (baseline >= 120) return Math.max(2, base - 0.8);
-  if (baseline >= 50) return Math.max(2.2, base - 0.4);
+  const given = Number(ratio);
+  const base = Number.isFinite(given) && given > 0 ? given : FIRE_DEFAULTS.ratio;
+  // 크게 잡은 FIRE_RATIO 를 넣어도 바닥(1.8)보다 낮아지지는 않게 둔다.
+  if (baseline >= 120) return Math.max(1.8, Math.round((base - 0.8) * 100) / 100);
+  if (baseline >= 50) return Math.max(2, Math.round((base - 0.4) * 100) / 100);
   return base;
 }
 
@@ -49,11 +51,12 @@ export function isQuestion(text) {
 }
 
 /** 화면·디스코드에 그대로 나가는 한 줄. */
-export function reasonOf({ ratio, perMin, laughShare, donations, count }) {
+export function reasonOf({ ratio, perMin, laughShare, questionShare, donations, count }) {
   const parts = [];
   if (Number.isFinite(ratio) && ratio >= 1.5) parts.push(`채팅 ${ratio.toFixed(1)}배`);
   if (Number.isFinite(perMin) && perMin > 0) parts.push(`분당 ${Math.round(perMin)}`);
   if (Number.isFinite(laughShare) && laughShare >= 0.3) parts.push(`ㅋ 도배 ${Math.round(laughShare * 100)}%`);
+  if (Number.isFinite(questionShare) && questionShare >= 0.25) parts.push(`? 반응 ${Math.round(questionShare * 100)}%`);
   if (Number.isFinite(donations) && donations > 0) parts.push(`후원 ${donations}`);
   if (!parts.length && count) parts.push(`채팅 ${count}건`);
   return parts.join(" · ") || "채팅 폭증";
@@ -102,6 +105,7 @@ export function createSpikeDetector(options = {}) {
     const ratio = baseline > 0 ? weighted / baseline : 0;
     const perMin = Math.round((count * 60) / cfg.windowSec);
     const laughShare = count > 0 ? laugh / count : 0;
+    const questionShare = count > 0 ? question / count : 0;
 
     history.push(count);
     if (history.length > cfg.baselineWindows * 3) history.splice(0, history.length - cfg.baselineWindows * 3);
@@ -123,6 +127,7 @@ export function createSpikeDetector(options = {}) {
       ratio: Number(ratio.toFixed(2)),
       perMin,
       laughShare: Number(laughShare.toFixed(2)),
+      questionShare: Number(questionShare.toFixed(2)),
       score: count + donations * cfg.donationBonus,
     };
     peak.reason = reasonOf(peak);

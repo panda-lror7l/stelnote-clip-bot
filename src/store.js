@@ -260,6 +260,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       perMin: Number(peak.perMin) || 0,
       donations: Number(peak.donations) || 0,
       laughShare: Number(peak.laughShare) || 0,
+      questionShare: Number(peak.questionShare) || 0,
       score: Number(peak.score) || Number(peak.count) || 0,
     };
     session.peaks.push(row);

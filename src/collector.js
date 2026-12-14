@@ -9,7 +9,7 @@ import { fetchLiveStatus, fetchChatAccessToken } from "./chzzk.js";
 import { openChat } from "./chat.js";
 import { createSpikeDetector, isLaugh, isQuestion, FIRE_DEFAULTS } from "./fire.js";
 import { buildLiveStats, liveRow, windowSummary, MAX_WINDOWS } from "./livestats.js";
-import { checkRealtime, REALTIME_DEFAULTS } from "./realtime.js";
+import { checkRealtime, REALTIME_DEFAULTS, REALTIME_TRIGGER_LABELS } from "./realtime.js";
 
 export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
@@ -146,7 +146,11 @@ export function createCollector({
 
     store.markRealtime(state.session.id, at);
     const event = { member: state.member, session: state.session, live: state.live, summary: hit, at };
-    log(`[clip] ⚡ 실시간 ${state.member.name} · 평소의 ${hit.ratio}배 · 분당 ${hit.perMin}건`);
+    const label = REALTIME_TRIGGER_LABELS[hit.trigger] || hit.trigger || "급등";
+    log(
+      `[clip] ⚡ 실시간 ${state.member.name} · ${label} · 평소의 ${hit.ratio}배 · 분당 ${hit.perMin}건` +
+        (hit.questionShare >= 0.2 ? ` · ? ${Math.round(hit.questionShare * 100)}%` : "")
+    );
     if (typeof onRealtime === "function") {
       try {
         const result = onRealtime(event);

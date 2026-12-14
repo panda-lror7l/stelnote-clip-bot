@@ -3,6 +3,7 @@
 //   분당 채팅 = 최근 60초 칸의 합을 60초 기준으로 환산(방금 붙었으면 그만큼만 나눈다)
 //   평소 대비 = 그 앞 12칸(2분) 가운데값을 분당으로 환산한 값과 비교
 //   ㅋㅋ 비율 = 최근 60초 채팅 중 ㅋ·ㅎ·ㅠ 등이 들어간 비율
+//   ? 비율 = 최근 60초 채팅 중 물음표가 들어간 비율(ㅋㅋ만 보던 것을 넓히려고 함께 센다)
 //   화력 지수 = 평소 대비·분당 채팅·ㅋㅋ 비율·후원을 0~100 으로 눌러 담은 값
 //
 // 화력 지수는 평소 대비 3배(45점)·분당 150건(35점)·ㅋㅋ 50%(12점)·후원 3건(8점)이면 100 이 된다.
@@ -54,6 +55,7 @@ export function windowSummary(windows, { now = Date.now(), windowSec = 10, sampl
   const covered = Math.min(span, recent.length * step);
   const count = recent.reduce((sum, w) => sum + toCount(w.count), 0);
   const laugh = recent.reduce((sum, w) => sum + toCount(w.laugh), 0);
+  const question = recent.reduce((sum, w) => sum + toCount(w.question), 0);
   const donations = recent.reduce((sum, w) => sum + toCount(w.donations), 0);
   const donationAmount = recent.reduce((sum, w) => sum + (Number(w.donationAmount) || 0), 0);
 
@@ -66,6 +68,7 @@ export function windowSummary(windows, { now = Date.now(), windowSec = 10, sampl
     baselinePerMin,
     ratio,
     laughShare: count ? Math.round((laugh / count) * 100) / 100 : 0,
+    questionShare: count ? Math.round((question / count) * 100) / 100 : 0,
     donations,
     donationAmount,
     sampleSec: covered,

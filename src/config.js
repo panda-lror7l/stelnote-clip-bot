@@ -50,6 +50,18 @@ function dataDirOf(env) {
   return path.resolve(process.cwd(), "data");
 }
 
+/** 0보다 큰 소수 환경변수. 비었거나 엉뚱한 값이면 기본값. */
+function positiveNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** 0~1 비율 환경변수(? 비율 등). */
+function shareOf(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 && n <= 1 ? n : fallback;
+}
+
 export function createConfig(env = process.env) {
   loadEnvFiles(env);
   const ids = String(env.WATCH_MEMBERS || "")
@@ -74,15 +86,22 @@ export function createConfig(env = process.env) {
     // 방송 시작 후 워밍업(기본 10분). 실시간 알림과 클립 후보가 함께 이 값을 따른다.
     warmupMs: clampInt(env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     fire: {
-      ratio: Number(env.FIRE_RATIO) > 0 ? Number(env.FIRE_RATIO) : 3,
-      minCount: clampInt(env.FIRE_MIN_COUNT, 3, 200, 8),
+      ratio: positiveNumber(env.FIRE_RATIO, 2.4),
+      minCount: clampInt(env.FIRE_MIN_COUNT, 3, 200, 7),
       cooldownMs: clampInt(env.FIRE_COOLDOWN_MS, 30000, 1800000, 180000),
       // 방송 시작 후 이 시간 안에 찍힌 구간은 클립 후보에서 뺀다.
       warmupMs: clampInt(env.CLIP_WARMUP_MS || env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     },
     realtime: {
-      ratio: Number(env.REALTIME_RATIO) > 0 ? Number(env.REALTIME_RATIO) : 2.8,
+      ratio: positiveNumber(env.REALTIME_RATIO, 2.2),
       minPerMin: clampInt(env.REALTIME_MIN_PER_MIN, 5, 2000, 30),
+      // ? 반응이 몰렸을 때 — 비율·분당 건수·배수를 따로 둔다.
+      questionShare: shareOf(env.REALTIME_QUESTION_SHARE, 0.25),
+      questionMinPerMin: clampInt(env.REALTIME_QUESTION_MIN_PER_MIN, 5, 2000, 24),
+      questionRatio: positiveNumber(env.REALTIME_QUESTION_RATIO, 1.8),
+      // ?·ㅋㅋ 구분 없이 채팅창 자체가 아주 활발할 때.
+      activeMinPerMin: clampInt(env.REALTIME_ACTIVE_MIN_PER_MIN, 5, 2000, 80),
+      activeRatio: positiveNumber(env.REALTIME_ACTIVE_RATIO, 1.5),
       cooldownMs: clampInt(env.REALTIME_COOLDOWN_MS, 60000, 3600000, 300000),
       // 방송 시작 후 이 시간이 지나기 전에는 실시간 급등 알림을 보내지 않는다.
       warmupMs: clampInt(env.REALTIME_WARMUP_MS || env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),

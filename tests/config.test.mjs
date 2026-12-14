@@ -45,9 +45,39 @@ test("createConfig — 포트·감시 인원·임계값", () => {
   assert.equal(config.topPeaks, 5, "5개를 넘기지 않는다");
   assert.equal(config.digestHour, 9);
   assert.equal(config.discordToken, "");
-  assert.equal(config.realtime.ratio, 2.8);
+  assert.equal(config.realtime.ratio, 2.2);
   assert.equal(config.realtime.minPerMin, 30);
+  assert.equal(config.realtime.questionShare, 0.25);
+  assert.equal(config.realtime.questionMinPerMin, 24);
+  assert.equal(config.realtime.questionRatio, 1.8);
+  assert.equal(config.realtime.activeMinPerMin, 80);
+  assert.equal(config.realtime.activeRatio, 1.5);
   assert.equal(config.realtime.cooldownMs, 300000);
+  assert.equal(config.fire.ratio, 4, "FIRE_RATIO 는 그대로 읽는다");
+});
+
+test("폭증·알림 기본 기준은 완화된 값이다", () => {
+  const config = createConfig({});
+  assert.equal(config.fire.ratio, 2.4);
+  assert.equal(config.fire.minCount, 7);
+  assert.equal(config.realtime.ratio, 2.2);
+});
+
+test("? 몰림·활발 기준도 환경변수로 바꾼다", () => {
+  const config = createConfig({
+    REALTIME_QUESTION_SHARE: "0.4",
+    REALTIME_QUESTION_MIN_PER_MIN: "40",
+    REALTIME_QUESTION_RATIO: "2.1",
+    REALTIME_ACTIVE_MIN_PER_MIN: "120",
+    REALTIME_ACTIVE_RATIO: "1.9",
+  });
+  assert.equal(config.realtime.questionShare, 0.4);
+  assert.equal(config.realtime.questionMinPerMin, 40);
+  assert.equal(config.realtime.questionRatio, 2.1);
+  assert.equal(config.realtime.activeMinPerMin, 120);
+  assert.equal(config.realtime.activeRatio, 1.9);
+  // 엉뚱한 ? 비율은 기본값으로 돌아간다.
+  assert.equal(createConfig({ REALTIME_QUESTION_SHARE: "3" }).realtime.questionShare, 0.25);
 });
 
 test("실시간 알림 기준은 환경변수로 바꾼다", () => {

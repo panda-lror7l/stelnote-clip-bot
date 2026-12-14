@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createStore } from "../src/store.js";
 import { createCollector } from "../src/collector.js";
-import { buildSessionPayload } from "../src/notify.js";
+import { buildSessionPayload, buildRealtimePayload } from "../src/notify.js";
 
 const tabi = { id: "tabi", name: "아라하시 타비", color: "#a9e5ff", channelId: "a6c4ddb09cdb160478996007bff35296" };
 
@@ -179,12 +179,22 @@ function realtimeHarness({
       chat.handlers.open.onMessage([{ kind: "chat", msg: i % 2 ? "ㅋㅋㅋㅋ" : "뭐해?" }]);
     }
   };
+  /** 같은 문구만 여러 건 보낸다(? 만·ㅋㅋ 없이 세는 시험용). */
+  const say = (msg, count = 1) => {
+    for (let i = 0; i < count; i += 1) chat.handlers.open.onMessage([{ kind: "chat", msg }]);
+  };
+  /** 한 칸을 채우고 그 칸을 닫는다. */
+  const step = (fill) => {
+    if (typeof fill === "function") fill();
+    clock += 10 * 1000;
+    return collector.flushMember("tabi");
+  };
   const burst = (count) => {
     talk(count);
     clock += 10 * 1000;
     return collector.flushMember("tabi");
   };
-  return { store, collector, alerts, quiet, skip, seek, burst, now: () => clock };
+  return { store, collector, alerts, quiet, skip, seek, burst, say, step, now: () => clock };
 }
 
 test("생방 중 급등하면 실시간 알림을 한 번 보낸다", async () => {
@@ -222,13 +232,16 @@ test("쿨타임 5분 안에 또 터져도 다시 보내지 않는다", async () 
 });
 
 test("기준에 못 미치면 실시간 알림을 보내지 않는다", async () => {
-  const lowRatio = realtimeHarness({ realtime: { ratio: 20 } });
+  // 세 갈래(급등·? 몰림·활발) 모두 기준을 올려 두면 40건 폭증도 조용하다.
+  const lowRatio = realtimeHarness({ realtime: { ratio: 20, questionRatio: 20, activeRatio: 20 } });
   await lowRatio.collector.tick();
   lowRatio.quiet(6);
   lowRatio.burst(40);
   assert.equal(lowRatio.alerts.length, 0, "배수 미달");
 
-  const lowVolume = realtimeHarness({ realtime: { minPerMin: 200 } });
+  const lowVolume = realtimeHarness({
+    realtime: { minPerMin: 200, questionMinPerMin: 200, activeMinPerMin: 200 },
+  });
   await lowVolume.collector.tick();
   lowVolume.quiet(6);
   lowVolume.burst(40);
@@ -343,4 +356,43 @@ test("초단기 방송(10분이 안 됨)은 클립 후보가 비고, 방종 요�
   const payload = buildSessionPayload(tabi, h.store.getSession(sessionId));
   assert.match(payload.embeds[0].description, /찾지 못했어요/);
   assert.equal(payload.allowed_mentions.parse.length, 0);
+});
+
+test("ㅋㅋ 없이 ? 만 몰려도 실시간 알림이 간다 — '? 몰림' 문구로", async () => {
+  const h = realtimeHarness();
+  await h.collector.tick();
+  // 3분 동안 10초에 3건씩 — 평소 분당 18건. 이 정도는 조용하다.
+  for (let i = 0; i < 18; i += 1) h.step(() => h.say("ㅇㅇ", 3));
+  assert.equal(h.alerts.length, 0, "평소엔 조용하다");
+
+  // 한 칸에 18건이 전부 '?' — 60초로 보면 분당 33건·평소의 1.8배라 급등(2.2배)은 아니지만 ? 몰림이다.
+  h.step(() => h.say("뭐해?", 18));
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].summary.trigger, "question");
+  assert.equal(h.alerts[0].summary.questionShare, 0.55);
+  assert.equal(h.alerts[0].summary.perMin, 33);
+  const payload = buildRealtimePayload(tabi, h.alerts[0]);
+  assert.match(payload.embeds[0].description, /\? 반응이 몰렸어요/);
+  assert.match(payload.embeds[0].description, /\? 반응 55%/);
+});
+
+test("ㅋㅋ·? 없이 채팅창이 아주 활발해도 알린다 — '활발' 문구로", async () => {
+  const h = realtimeHarness({ realtime: { cooldownMs: 1000 } });
+  await h.collector.tick();
+  // 평소처럼 분당 60건(10초에 10건)이 꾸준히 흐르는 방. 붙은 직후 몇 칸은 평소값이 없어 급등으로 먼저 울린다.
+  for (let i = 0; i < 18; i += 1) h.step(() => h.say("ㅇㅇ", 10));
+  assert.equal(
+    h.alerts.some((a) => a.summary.trigger === "active"),
+    false,
+    "꾸준히 활발하기만 하면 알리지 않는다"
+  );
+
+  // 분당 100건(평소의 1.7배) — 배수는 2.2배 밑이고 ? 도 0%지만 활발 기준(분당 80·1.5배)은 넘는다.
+  h.step(() => h.say("ㅇㅇ", 50));
+  const active = h.alerts.filter((a) => a.summary.trigger === "active");
+  assert.equal(active.length, 1);
+  assert.equal(active[0].summary.perMin, 100);
+  const payload = buildRealtimePayload(tabi, active[0]);
+  assert.match(payload.embeds[0].description, /지금 채팅창이 아주 활발해요/);
+  assert.equal(payload.embeds[0].description.includes("ㅋㅋ"), false, "ㅋㅋ 0%는 찍지 않는다");
 });

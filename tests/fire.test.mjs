@@ -10,9 +10,14 @@ test("median — 짝수는 가운데 두 값의 평균", () => {
 });
 
 test("ratioFor — 평소량이 많으면 기준 배수를 낮춘다", () => {
-  assert.equal(ratioFor(10), 3);
-  assert.equal(ratioFor(60), 2.6);
-  assert.equal(ratioFor(200), 2.2);
+  assert.equal(ratioFor(10), 2.4, "기본 2.4배");
+  assert.equal(ratioFor(60), 2, "평소가 분당 50건 넘으면 2.0배");
+  assert.equal(ratioFor(200), 1.8, "아주 활발한 방은 1.8배까지");
+  // FIRE_RATIO 를 직접 넣어도 같은 방식으로 한 단계씩 내려간다.
+  assert.equal(ratioFor(10, 3), 3);
+  assert.equal(ratioFor(60, 3), 2.6);
+  assert.equal(ratioFor(200, 3), 2.2);
+  assert.equal(ratioFor(200, 1.5), 1.8, "1.8배 밑으로는 내리지 않는다");
 });
 
 test("isLaugh / isQuestion", () => {
@@ -29,6 +34,11 @@ test("reasonOf — 숫자를 한 줄로", () => {
   assert.match(text, /분당 96/);
   assert.match(text, /ㅋ 도배 55%/);
   assert.match(text, /후원 2/);
+});
+
+test("reasonOf — ? 반응이 25%를 넘으면 함께 남긴다", () => {
+  assert.match(reasonOf({ ratio: 2.6, perMin: 42, laughShare: 0.1, questionShare: 0.4 }), /\? 반응 40%/);
+  assert.equal(reasonOf({ ratio: 2.6, perMin: 42, laughShare: 0.1, questionShare: 0.2 }).includes("? 반응"), false);
 });
 
 test("warmup 이 쌓이기 전에는 잡지 않는다", () => {
@@ -122,4 +132,37 @@ test("경과 시간을 주지 않으면 워밍업을 따지지 않는다(옛 호
   const detector = createSpikeDetector({ windowSec: 10, cooldownMs: 0 });
   for (let i = 0; i < 6; i += 1) detector.push({ at: i * 10000, count: 1 });
   assert.ok(detector.push({ at: 48000, count: 54 }));
+});
+
+test("ㅋㅋ 없이 ? 만 몰려도 피크로 남고, ? 반응 %를 함께 적는다", () => {
+  const detector = createSpikeDetector({ windowSec: 10, cooldownMs: 0 });
+  for (let i = 0; i < 6; i += 1) detector.push({ at: i * 10000, count: 1 });
+  const peak = detector.push({ at: 70000, count: 12, question: 6 });
+  assert.ok(peak, "? 만 있어도 채팅 수가 터지면 피크다");
+  assert.equal(peak.questionShare, 0.5);
+  assert.match(peak.reason, /\? 반응 50%/);
+  assert.equal(peak.laughShare, 0);
+});
+
+test("완만한 급등도 잡는다 — 최소 7건·평소의 2.4배", () => {
+  const detector = createSpikeDetector({ windowSec: 10, cooldownMs: 0 });
+  for (let i = 0; i < 6; i += 1) detector.push({ at: i * 10000, count: 2 });
+  assert.equal(detector.push({ at: 70000, count: 5 }), null, "5건은 최소 건수(7)에 못 미친다");
+  const peak = detector.push({ at: 100000, count: 7 });
+  assert.ok(peak, "평소 2건의 3.5배·7건은 잡는다");
+  assert.equal(peak.ratio, 3.5);
+  assert.equal(FIRE_DEFAULTS.minCount, 7);
+  assert.equal(FIRE_DEFAULTS.ratio, 2.4);
+});
+
+test("2.4배 경계 — 23건은 못 잡고 24건은 잡는다(평소 10건)", () => {
+  const under = createSpikeDetector({ windowSec: 10, cooldownMs: 0 });
+  for (let i = 0; i < 6; i += 1) under.push({ at: i * 10000, count: 10 });
+  assert.equal(under.push({ at: 70000, count: 23 }), null);
+
+  const over = createSpikeDetector({ windowSec: 10, cooldownMs: 0 });
+  for (let i = 0; i < 6; i += 1) over.push({ at: i * 10000, count: 10 });
+  const peak = over.push({ at: 70000, count: 24 });
+  assert.ok(peak);
+  assert.equal(peak.ratio, 2.4);
 });

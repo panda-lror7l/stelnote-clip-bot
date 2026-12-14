@@ -41,6 +41,13 @@ export function buildSessionPayload(member, session, options = {}) {
   return { embeds: [buildHighlightEmbed(member, session, options)], allowed_mentions: { parse: [] } };
 }
 
+/** 실시간 알림 첫 줄 — 어떤 이유로 울렸는지에 따라 달라진다. */
+export const REALTIME_HEADS = {
+  spike: "**지금 채팅이 확 터졌어요.**",
+  question: "**지금 채팅창에 ? 반응이 몰렸어요.**",
+  active: "**지금 채팅창이 아주 활발해요.**",
+};
+
 /** 생방 중 지금 터진 순간 -> 임베드. */
 export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.now() } = {}) {
   const openAt = Number(session && session.openAt) || 0;
@@ -48,10 +55,17 @@ export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.n
   const ratio = Number(summary.ratio) || 0;
   const perMin = Math.max(0, Math.round(Number(summary.perMin != null ? summary.perMin : summary.chatPerMin) || 0));
   const laughShare = Number(summary.laughShare) || 0;
+  const questionShare = Number(summary.questionShare) || 0;
   const donations = Math.max(0, Math.floor(Number(summary.donations) || 0));
+  const trigger = String(summary.trigger || "spike");
 
-  const lines = [`**지금 채팅이 확 터졌어요.**`, `· 평소의 ${ratio.toFixed(1)}배 · 분당 ${perMin}건`];
-  lines.push(`· ㅋㅋ ${Math.round(laughShare * 100)}%${donations ? ` · 후원 ${donations}건` : ""}`);
+  const lines = [REALTIME_HEADS[trigger] || REALTIME_HEADS.spike, `· 평소의 ${ratio.toFixed(1)}배 · 분당 ${perMin}건`];
+  // 예전엔 무조건 `ㅋㅋ X%`가 찍혔다 — 실제로 몰렸을 때만 붙인다.
+  const bits = [];
+  if (laughShare >= 0.25) bits.push(`ㅋㅋ ${Math.round(laughShare * 100)}%`);
+  if (questionShare >= 0.2) bits.push(`? 반응 ${Math.round(questionShare * 100)}%`);
+  if (donations) bits.push(`후원 ${donations}건`);
+  if (bits.length) lines.push(`· ${bits.join(" · ")}`);
   if (elapsedSec) lines.push(`· 방송 시작 후 ${humanDuration(elapsedSec)}`);
 
   return {
