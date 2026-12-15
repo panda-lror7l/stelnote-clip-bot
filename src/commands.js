@@ -4,6 +4,7 @@
 //   /하이라이트 보기  최근 하이라이트
 //   /하이라이트 상태  지금 무엇을 감시하는지
 //   /하이라이트 끄기  이 서버 구독 해제
+//   /대시보드        수집기·치지직 연결·메모리·가동 시간 한 장
 //   /제보             버그·건의·문의를 운영자에게
 
 import { MEMBERS, findMember } from "./members.js";
@@ -79,6 +80,11 @@ export function commandDefinitions() {
         { type: 1, name: "상태", description: "지금 감시 중인 방송을 봐요" },
         { type: 1, name: "끄기", description: "이 서버에서 하이라이트 알림을 끄어요" },
       ],
+    },
+    {
+      name: "대시보드",
+      description: "봇이 지금 잘 돌고 있는지 한눈에 봐요",
+      dm_permission: false,
     },
     {
       name: "제보",

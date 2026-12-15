@@ -3,6 +3,7 @@
 //   둘 중 한 곳만 성공해도 접수로 보고, 둘 다 실패했을 때만 다시 보내 달라고 안내합니다.
 
 import { kstDate } from "./util.js";
+import { REPORT_MODAL_ID } from "./dashboard.js";
 
 const NOTION_VERSION = "2022-06-28";
 const NOTION_API = "https://api.notion.com/v1";
@@ -200,6 +201,98 @@ export function reportResultText({ kind, notion, discord }) {
   return lines.join("\n");
 }
 
+/** 접수할 곳이 하나라도 연결돼 있는지. */
+export function reportReady(report) {
+  const hasNotion = Boolean(
+    String((report && report.notionToken) || "").trim() && String((report && report.notionTableId) || "").trim()
+  );
+  const hasChannel = Boolean(String((report && report.channelId) || "").trim());
+  return hasNotion || hasChannel;
+}
+
+/** 노션 표·운영자 채널로 실제로 보냅니다. */
+async function deliverReport({ interaction, report, kind, body, fetchImpl = fetch, now = Date.now() }) {
+  const user = interaction.user || (interaction.member && interaction.member.user) || null;
+  const guild = {
+    id: interaction.guildId ? String(interaction.guildId) : "",
+    name: (interaction.guild && interaction.guild.name) || "",
+  };
+  const notion = await addReportRow({
+    report,
+    row: reportTableRow({ kind, body, user, guild, now }),
+    fetchImpl,
+  });
+  const discord = await sendReportToChannel({
+    client: interaction.client,
+    channelId: report.channelId,
+    embed: reportEmbed({ kind, body, user, guild, now }),
+  });
+  return { notion, discord };
+}
+
+/** 대시보드에서 여는 제보 입력창(디스코드 모달). */
+export function dashboardReportModal() {
+  return {
+    custom_id: REPORT_MODAL_ID,
+    title: "개발자에게 제보하기",
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: "내용",
+            label: "어떤 점이 이상한가요?",
+            style: 2,
+            min_length: REPORT_BODY_MIN,
+            max_length: REPORT_BODY_MAX,
+            required: true,
+            placeholder: "예) /대시보드에 지연 표시가 계속 떠요",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/** 대시보드의 제보 모달 — /제보 와 같은 곳(노션 표·운영자 채널)으로 보냅니다. */
+export async function handleDashboardReport({
+  interaction,
+  config,
+  log = () => {},
+  fetchImpl = fetch,
+  now = Date.now(),
+}) {
+  const report = (config && config.report) || {};
+  const body = cleanReportBody(interaction.fields.getTextInputValue("내용"));
+  const kind = findReportKind("bug");
+
+  if (body.length < REPORT_BODY_MIN || body.length > REPORT_BODY_MAX) {
+    return interaction.reply({
+      content: `제보 내용은 ${REPORT_BODY_MIN}자 이상 ${REPORT_BODY_MAX}자까지 보낼 수 있어요.`,
+      ephemeral: true,
+    });
+  }
+  if (!reportReady(report)) {
+    return interaction.reply({ content: "제보 접수가 아직 연결되지 않았어요.", ephemeral: true });
+  }
+
+  const user = interaction.user || (interaction.member && interaction.member.user) || null;
+  const userId = user ? String(user.id || "") : "";
+  if (coolingDown(userId, now)) {
+    return interaction.reply({
+      content: `제보는 ${REPORT_COOLDOWN_MS / 1000}초에 한 번 보낼 수 있어요. 잠시 뒤 다시 보내 주세요.`,
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+  const { notion, discord } = await deliverReport({ interaction, report, kind, body, fetchImpl, now });
+  if (notion.ok || discord.ok) markCoolingDown(userId, now);
+  else log(`[clip] 제보 전달 실패 — 노션 ${notion.status || "-"} · 채널 ${discord.status || "-"}`);
+  return interaction.editReply({ content: reportResultText({ kind, notion, discord }) });
+}
+
 /** /제보 처리 — 본인에게만 보이는 답으로 접수 여부를 알립니다. */
 export async function handleReport({ interaction, config, log = () => {}, fetchImpl = fetch, now = Date.now() }) {
   const report = (config && config.report) || {};
@@ -215,7 +308,7 @@ export async function handleReport({ interaction, config, log = () => {}, fetchI
 
   const hasNotion = Boolean(String(report.notionToken || "").trim() && String(report.notionTableId || "").trim());
   const hasChannel = Boolean(String(report.channelId || "").trim());
-  if (!hasNotion && !hasChannel) {
+  if (!reportReady(report)) {
     return interaction.reply({ content: "제보 접수가 아직 연결되지 않았어요.", ephemeral: true });
   }
 
@@ -230,21 +323,7 @@ export async function handleReport({ interaction, config, log = () => {}, fetchI
 
   await interaction.deferReply({ ephemeral: true });
 
-  const guild = {
-    id: interaction.guildId ? String(interaction.guildId) : "",
-    name: (interaction.guild && interaction.guild.name) || "",
-  };
-
-  const notion = await addReportRow({
-    report,
-    row: reportTableRow({ kind, body, user, guild, now }),
-    fetchImpl,
-  });
-  const discord = await sendReportToChannel({
-    client: interaction.client,
-    channelId: report.channelId,
-    embed: reportEmbed({ kind, body, user, guild, now }),
-  });
+  const { notion, discord } = await deliverReport({ interaction, report, kind, body, fetchImpl, now });
 
   if (notion.ok || discord.ok) markCoolingDown(userId, now);
   else log(`[clip] 제보 전달 실패 — 노션 ${notion.status || "-"} · 채널 ${discord.status || "-"}`);

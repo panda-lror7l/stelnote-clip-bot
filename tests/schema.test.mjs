@@ -36,7 +36,7 @@ test("슬래시 커맨드가 디스코드 규칙을 지킨다", () => {
     assert.equal(command.name, command.name.toLowerCase());
     assert.ok(command.description.length >= 1 && command.description.length <= 100);
     const names = new Set();
-    for (const option of command.options) {
+    for (const option of command.options || []) {
       checkOption(option, `${command.name}.${option.name}`);
       assert.equal(names.has(option.name), false, `옵션 이름 중복 ${option.name}`);
       names.add(option.name);

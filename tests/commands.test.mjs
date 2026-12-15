@@ -4,7 +4,7 @@ import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettin
 
 test("명령어 정의 — 디스코드가 받는 모양", () => {
   const commands = commandDefinitions();
-  assert.equal(commands.length, 2);
+  assert.equal(commands.length, 3);
   const command = commands.find((item) => item.name === "하이라이트");
   assert.equal(command.name, "하이라이트");
   assert.ok(command.description.length <= 100);

@@ -75,6 +75,8 @@ export function createConfig(env = process.env) {
     port: clampInt(env.PORT || env.SERVER_PORT, 1, 65535, 7042),
     host: String(env.HOST || "0.0.0.0"),
     dataDir: dataDirOf(env),
+    // /대시보드 가 보여 줄 메모리 한도 — 호스팅 서버가 바뀌면 환경변수로 맞춘다.
+    memoryLimitMb: clampInt(env.MEMORY_LIMIT_MB, 32, 8192, 256),
     discordToken: String(env.DISCORD_TOKEN || "").trim(),
     // /제보 — 표와 채널 자리는 여기에만 둔다(로그·화면에 찍지 않는다).
     report: {

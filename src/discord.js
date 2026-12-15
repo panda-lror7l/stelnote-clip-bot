@@ -7,7 +7,8 @@
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
-import { handleReport } from "./report.js";
+import { handleDashboardReport, dashboardReportModal, handleReport } from "./report.js";
+import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
@@ -82,6 +83,29 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
   );
 
   client.on(Events.InteractionCreate, async (interaction) => {
+    // [📩 개발자에게 제보하기] 버튼 → 제보 입력창
+    if (interaction.isButton && interaction.isButton() && interaction.customId === REPORT_BUTTON_ID) {
+      try {
+        await interaction.showModal(dashboardReportModal());
+      } catch (error) {
+        log(`[discord] 제보 입력창을 열지 못했어요 — ${describe(error)}`);
+      }
+      return;
+    }
+
+    // 제보 입력창 제출 → 노션 표·운영자 채널
+    if (interaction.isModalSubmit && interaction.isModalSubmit() && interaction.customId === REPORT_MODAL_ID) {
+      try {
+        await handleDashboardReport({ interaction, config, log });
+      } catch (error) {
+        log(`[discord] 제보 처리 실패 — ${describe(error)}`);
+        if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+          await interaction.reply({ content: "제보를 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }).catch(() => {});
+        }
+      }
+      return;
+    }
+
     if (interaction.isAutocomplete()) {
       if (interaction.commandName !== "하이라이트") return;
       try {
@@ -94,6 +118,33 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
       return;
     }
     if (!interaction.isChatInputCommand()) return;
+    if (interaction.commandName === DASHBOARD_NAME) {
+      try {
+        await interaction.deferReply();
+        const memory = process.memoryUsage();
+        const message = dashboardMessage({
+          status: collector.status(),
+          memory: {
+            rssMb: Number((memory.rss / 1048576).toFixed(1)),
+            heapUsedMb: Number((memory.heapUsed / 1048576).toFixed(1)),
+          },
+          uptimeSec: Math.round(process.uptime()),
+          discord: Boolean(client.isReady && client.isReady()),
+          stats: store.stats(),
+          guilds: store.guilds().length,
+          now: Date.now(),
+          limitMb: config.memoryLimitMb,
+          pollMs: config.pollMs,
+        });
+        await interaction.editReply(message);
+      } catch (error) {
+        log(`[discord] 대시보드를 만들지 못했어요 — ${describe(error)}`);
+        if (interaction.isRepliable() && !interaction.replied) {
+          await interaction.reply({ content: "지금 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }).catch(() => {});
+        }
+      }
+      return;
+    }
     if (interaction.commandName === "제보") {
       try {
         await handleReport({ interaction, config, log });
