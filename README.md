@@ -92,6 +92,26 @@
 - `GET /health` — 메모리·감시 인원·마지막 확인·저장 현황(JSON). `discord` 는 지금 붙어 있는지, `discordLogin` 은 시도 횟수·마지막 오류입니다.
 - `GET /highlights?member=tabi&limit=10&since=2026-12-14` — 최근 하이라이트(JSON)
 - `GET /live-stats?member=tabi` — 지금 방송 중인 멤버의 채팅 화력(JSON)
+- `POST /broadcast` — 구독 설정이 걸린 모든 서버의 알림 채널에 공지 임베드 하나를 보냅니다. 개인 봇의 `/클립서버공지` 가 부릅니다.
+
+### `POST /broadcast`
+
+```bash
+# 세기만(dryRun)
+curl -s -X POST http://127.0.0.1:6549/broadcast \
+  -H 'content-type: application/json' -H "x-broadcast-secret: $BROADCAST_SECRET" \
+  -d '{"content":"공지 본문","dryRun":true}'
+
+# 실제 발송
+curl -s -X POST http://127.0.0.1:6549/broadcast \
+  -H 'content-type: application/json' -H "authorization: Bearer $BROADCAST_SECRET" \
+  -d '{"title":"[안내] 자동클립 수집 봇 공지","content":"공지 본문"}'
+```
+
+- 인증: `Authorization: Bearer <BROADCAST_SECRET>` 또는 `x-broadcast-secret`. 시크릿이 없거나 틀리면 `401`, 서버에 `BROADCAST_SECRET` 이 아직 없으면 `503 broadcast_disabled`.
+- 본문: `{ title, content, dryRun }` — `content` 는 필수(`400 content_required`), `title` 은 비우면 `[안내] 자동클립 수집 봇 공지`.
+- `dryRun: true` → `{ ok, dryRun: true, total, guilds, channels: [{ guildId, channelId }] }` (실제로 보내지 않음)
+- 실제 발송 → `{ ok, dryRun: false, total, guilds, sent, failed, failures: [...] }`. 채널은 `data/settings.json` 의 구독 설정을 그대로 따릅니다.
 
 ### `GET /live-stats`
 
@@ -123,6 +143,7 @@ curl -s http://127.0.0.1:7042/live-stats | head -40
 | 이름 | 기본값 | 설명 |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | (없음) | 넣으면 디스코드 봇도 함께 켜집니다. 없으면 수집만 |
+| `BROADCAST_SECRET` | (없음) | `POST /broadcast` 인증 시크릿 — 개인 봇(`tabi-my-bot`)의 `CLIP_BROADCAST_SECRET` 과 같은 값. 비우면 공지 수신을 끕니다 |
 | `PORT` | `7042` | 상태 서버 포트 |
 | `DATA_DIR` | `/home/container/data` (없으면 `./data`) | JSON 저장 위치 |
 | `WATCH_MEMBERS` | 15명 전부 | `tabi,lize` 처럼 감시 대상을 줄일 때 |
@@ -184,7 +205,8 @@ src/
   commands.js       슬래시 커맨드 정의·응답
   discord.js        봇 로그인·명령어 등록
   store.js          JSON 저장소
-  http.js           /, /health, /highlights, /live-stats
+  http.js           /, /health, /highlights, /live-stats, /broadcast
+  broadcast.js      POST /broadcast — 구독 서버 전체 공지(임베드 한 장)
 tests/              node:test 단위 테스트
 scripts/            실제 응답으로 확인하는 점검 스크립트
 ```

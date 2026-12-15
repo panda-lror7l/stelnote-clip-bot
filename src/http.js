@@ -1,14 +1,16 @@
 // HTTP 상태 서버 — 디스코드 토큰이 없어도 이 서버는 계속 열려 있다.
 //
-//   GET /            사람이 보는 상태 화면
-//   GET /health      기계가 보는 상태(JSON)
-//   GET /highlights  최근 하이라이트(JSON) — ?member=tabi&limit=10&since=2026-12-14
-//   GET /live-stats  방송 중인 멤버의 지금 채팅 화력(JSON) — ?member=tabi
+//   GET  /            사람이 보는 상태 화면
+//   GET  /health      기계가 보는 상태(JSON)
+//   GET  /highlights  최근 하이라이트(JSON) — ?member=tabi&limit=10&since=2026-12-14
+//   GET  /live-stats  방송 중인 멤버의 지금 채팅 화력(JSON) — ?member=tabi
+//   POST /broadcast   구독 서버 전체 공지 (시크릿 필요) — 개인 봇 /클립서버공지 가 부른다
 
 import http from "node:http";
 import { findMember } from "./members.js";
 import { videoUrl } from "./chzzk.js";
-import { kstDate, kstDateTime, stamp, humanDuration, clampInt } from "./util.js";
+import { kstDate, kstDateTime, stamp, humanDuration, clampInt, oneLine } from "./util.js";
+import { runBroadcast, readBroadcastSecret, secretMatches, BROADCAST_BODY_MAX } from "./broadcast.js";
 
 function json(res, status, body) {
   const text = JSON.stringify(body, null, 2);
@@ -207,7 +209,83 @@ function pageBody(ctx) {
 </html>`;
 }
 
-export function handleRequest(req, res, ctx) {
+/** 본문을 읽는다. 너무 크면 잘라 읽지 않고 그 자리에서 거절한다. */
+function readBody(req, max = BROADCAST_BODY_MAX) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on("data", (chunk) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > max) {
+        done = true;
+        reject(Object.assign(new Error("body_too_large"), { code: "body_too_large" }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (error) => {
+      if (done) return;
+      done = true;
+      reject(error);
+    });
+  });
+}
+
+/**
+ * POST /broadcast — 시크릿을 확인하고 공지를 보낸다.
+ * 시크릿이 없거나 틀리면 401, 서버에 시크릿이 아직 없으면 503(broadcast_disabled).
+ */
+async function handleBroadcast(req, res, ctx) {
+  const expected = String((ctx.config && ctx.config.broadcastSecret) || "").trim();
+  if (!expected) return json(res, 503, { ok: false, error: "broadcast_disabled" });
+
+  const given = readBroadcastSecret(req.headers || {});
+  if (!given || !secretMatches(given, expected)) {
+    return json(res, 401, { ok: false, error: "unauthorized" });
+  }
+
+  let raw = "";
+  try {
+    raw = await readBody(req);
+  } catch (error) {
+    const tooLarge = (error && error.code) === "body_too_large";
+    return json(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? "body_too_large" : "bad_body" });
+  }
+
+  let body = {};
+  if (raw.trim()) {
+    try {
+      body = JSON.parse(raw);
+    } catch (error) {
+      return json(res, 400, { ok: false, error: "bad_json" });
+    }
+  }
+  if (!body || typeof body !== "object") return json(res, 400, { ok: false, error: "bad_json" });
+
+  const client = typeof ctx.getClient === "function" ? ctx.getClient() : null;
+  const out = await runBroadcast({
+    client,
+    store: ctx.store,
+    title: body.title,
+    content: body.content,
+    dryRun: body.dryRun === true,
+    log: ctx.log,
+  });
+  if (ctx.log && out.body && out.body.ok && out.body.dryRun !== true) {
+    ctx.log(`[broadcast] 공지 발송 — ${out.body.sent}/${out.body.total}곳`);
+  }
+  return json(res, out.status, out.body);
+}
+
+async function handleRequest(req, res, ctx) {
   let url;
   try {
     url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -215,11 +293,16 @@ export function handleRequest(req, res, ctx) {
     return json(res, 400, { ok: false, error: "bad_request" });
   }
 
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (path === "/broadcast") {
+    if (req.method !== "POST") return json(res, 405, { ok: false, error: "method_not_allowed" });
+    return handleBroadcast(req, res, ctx);
+  }
+
   if (req.method !== "GET" && req.method !== "HEAD") {
     return json(res, 405, { ok: false, error: "method_not_allowed" });
   }
-
-  const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (path === "/health") return json(res, 200, healthBody(ctx));
   if (path === "/highlights") return json(res, 200, highlightsBody(ctx, url));
@@ -241,16 +324,16 @@ export function handleRequest(req, res, ctx) {
 
 export function createHttpServer(ctx) {
   const server = http.createServer((req, res) => {
-    try {
-      handleRequest(req, res, ctx);
-    } catch (error) {
-      if (ctx.log) ctx.log(`[http] 처리 실패 — ${error && error.message ? error.message : error}`);
-      try {
-        json(res, 500, { ok: false, error: "internal_error" });
-      } catch (e) {
-        // 이미 응답했으면 그만.
-      }
-    }
+    Promise.resolve()
+      .then(() => handleRequest(req, res, ctx))
+      .catch((error) => {
+        if (ctx.log) ctx.log(`[http] 처리 실패 — ${error && error.message ? error.message : error}`);
+        try {
+          json(res, 500, { ok: false, error: "internal_error" });
+        } catch (e) {
+          // 이미 응답했으면 그만.
+        }
+      });
   });
   server.requestTimeout = 15000;
   server.headersTimeout = 20000;

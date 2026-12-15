@@ -3,7 +3,7 @@
 //  ② 생방 중 채팅이 터지면 디스코드로 바로 (realtime)
 //  ③ 끝난 방송에 다시보기 붙이기 (backfill)
 //  ④ DISCORD_TOKEN 이 있으면 디스코드 봇도 함께 (없으면 ①·②·③·HTTP 만 돈다)
-//  ⑤ 상태 서버 (http)
+//  ⑤ 상태 서버 (http) — POST /broadcast 로 구독 서버 전체 공지를 받는다
 
 import { createConfig } from "./config.js";
 import { createStore } from "./store.js";
@@ -53,6 +53,8 @@ const ctx = {
   config,
   startedAt,
   log,
+  // POST /broadcast 가 공지를 보낼 때 쓴다(디스코드가 아직 안 붙었으면 null).
+  getClient: () => client,
   discordReady: () => botStatus().connected,
   discordStatus: botStatus,
 };
