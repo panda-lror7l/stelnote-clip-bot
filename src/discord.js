@@ -8,6 +8,7 @@
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
 import { handleDashboardReport, dashboardReportModal, handleReport } from "./report.js";
+import { REPLY_BUTTON_PREFIX, REPLY_MODAL_PREFIX, handleReplyButton, handleReplyModal } from "./reply.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
@@ -83,12 +84,39 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
   );
 
   client.on(Events.InteractionCreate, async (interaction) => {
-    // [📩 개발자에게 제보하기] 버튼 → 제보 입력창
-    if (interaction.isButton && interaction.isButton() && interaction.customId === REPORT_BUTTON_ID) {
+    // [📩 개발자에게 제보하기] 버튼 → 제보 입력창 / 제보 카드의 [💬 답변하기] 버튼 → 답변 입력창
+    if (interaction.isButton && interaction.isButton()) {
+      if (interaction.customId.startsWith(`${REPLY_BUTTON_PREFIX}:`)) {
+        try {
+          await handleReplyButton({ interaction, log });
+        } catch (error) {
+          log(`[discord] 제보 답변 입력창을 열지 못했어요 — ${describe(error)}`);
+          if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+            await interaction.reply({ content: "답변을 시작하지 못했어요. 잠시 뒤 다시 눌러 주세요.", ephemeral: true }).catch(() => {});
+          }
+        }
+        return;
+      }
+      if (interaction.customId === REPORT_BUTTON_ID) {
+        try {
+          await interaction.showModal(dashboardReportModal());
+        } catch (error) {
+          log(`[discord] 제보 입력창을 열지 못했어요 — ${describe(error)}`);
+        }
+        return;
+      }
+      return;
+    }
+
+    // 제보 답변 입력창 제출 → 제보한 사람에게 DM 답장
+    if (interaction.isModalSubmit && interaction.isModalSubmit() && interaction.customId.startsWith(`${REPLY_MODAL_PREFIX}:`)) {
       try {
-        await interaction.showModal(dashboardReportModal());
+        await handleReplyModal({ interaction, log });
       } catch (error) {
-        log(`[discord] 제보 입력창을 열지 못했어요 — ${describe(error)}`);
+        log(`[discord] 제보 답변 실패 — ${describe(error)}`);
+        if (interaction.isRepliable() && !interaction.replied) {
+          await interaction.reply({ content: "답변을 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral: true }).catch(() => {});
+        }
       }
       return;
     }

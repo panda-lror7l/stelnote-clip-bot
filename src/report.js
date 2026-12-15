@@ -4,6 +4,7 @@
 
 import { kstDate } from "./util.js";
 import { REPORT_MODAL_ID } from "./dashboard.js";
+import { replyButtonRow } from "./reply.js";
 
 const NOTION_VERSION = "2022-06-28";
 const NOTION_API = "https://api.notion.com/v1";
@@ -177,14 +178,17 @@ export async function addReportRow({ report, row, fetchImpl = fetch }) {
   }
 }
 
-/** 운영자 채널에 카드를 보냅니다. 채널 ID 가 없으면 건너뜁니다. */
-export async function sendReportToChannel({ client, channelId, embed }) {
+/** 운영자 채널에 카드를 보냅니다. 채널 ID 가 없으면 건너뜁니다.
+ *  카드 아래에는 [💬 답변하기] 버튼을 붙입니다 — 누르면 이 봇이 답변 입력창을 열어 줍니다. */
+export async function sendReportToChannel({ client, channelId, embed, components = [] }) {
   const id = String(channelId || "").trim();
   if (!id || !client || !client.channels) return { ok: false, skipped: true };
   try {
     const channel = await client.channels.fetch(id);
     if (!channel || typeof channel.send !== "function") return { ok: false, status: 0 };
-    await channel.send({ allowedMentions: { parse: [] }, embeds: [embed] });
+    const payload = { allowedMentions: { parse: [] }, embeds: [embed] };
+    if (Array.isArray(components) && components.length) payload.components = components.slice(0, 5);
+    await channel.send(payload);
     return { ok: true };
   } catch {
     return { ok: false, status: 0 };
@@ -226,6 +230,7 @@ async function deliverReport({ interaction, report, kind, body, fetchImpl = fetc
     client: interaction.client,
     channelId: report.channelId,
     embed: reportEmbed({ kind, body, user, guild, now }),
+    components: user && user.id ? [replyButtonRow(String(user.id))] : [],
   });
   return { notion, discord };
 }
