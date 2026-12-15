@@ -68,6 +68,8 @@ function healthBody(ctx) {
     collector: {
       running: status.running,
       members: status.members.length,
+      // 채팅 웹소켓이 실제로 붙어 있는 멤버 수 — /대시보드 가 이 값을 봅니다.
+      connected: status.members.filter((row) => row && row.connected).length,
       live: status.live.length,
       liveNames: status.live.map((m) => m.name),
       polls: status.polls,
