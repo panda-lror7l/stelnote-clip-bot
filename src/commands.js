@@ -12,6 +12,7 @@ import { REPORT_BODY_MAX, REPORT_BODY_MIN, REPORT_CHOICES } from "./report.js";
 import { videoUrl } from "./chzzk.js";
 import { MODE_CHOICES, MODE_DEFAULT, MODE_LABEL, modeSendsRealtime } from "./modes.js";
 import { kstDateTime, stamp, oneLine } from "./util.js";
+import { recordEvent, actorNameOf, guildNameOf } from "./events.js";
 
 // `/하이라이트 보기` 가 훑을 최근 세션 수. 저장된 방송이 이보다 많아도 하이라이트가 있는
 // 방송은 사실상 여기 안에 들어온다(한 번에 500개를 넘게 쌓이지 않는다).
@@ -231,11 +232,23 @@ export async function handleCommand({ interaction, store, collector, log = () =>
       });
     }
     const mode = interaction.options.getString("알림") || MODE_DEFAULT;
-    const saved = store.setGuild(guildId, { channelId: channel ? channel.id : "", members, mode });
+    const guildName = guildNameOf(interaction);
+    const saved = store.setGuild(guildId, { channelId: channel ? channel.id : "", members, mode, guildName });
     if (!saved) {
       return interaction.reply({ content: "채널을 찾지 못했어요. 다시 한 번 골라 주세요.", ephemeral: true });
     }
     log(`[clip] 설정 저장 — 길드 ${guildId} · ${saved.channelId} · ${JSON.stringify(saved.members)} · ${saved.mode}`);
+    // /서버현황 2페이지 기록 — 어느 서버에서 누가 하이라이트 알림을 걸었는지.
+    const memberText = saved.members === "all" ? "전체 멤버" : `${saved.members.length}명`;
+    const modeText = MODE_LABEL[saved.mode] || MODE_LABEL[MODE_DEFAULT];
+    recordEvent(store, {
+      type: "notice_on",
+      guildId,
+      guildName: guildName || (saved && saved.guildName) || "",
+      actor: actorNameOf(interaction.user),
+      detail: `하이라이트 알림 · ${memberText} · ${modeText}`,
+      log,
+    });
     const tail = modeSendsRealtime(saved.mode)
       ? "이제 생방 중 채팅이 터지면 바로 알려드릴게요."
       : "이제 방송이 끝나면 알려드릴게요.";
@@ -267,10 +280,22 @@ export async function handleCommand({ interaction, store, collector, log = () =>
     if (!allowed) {
       return interaction.reply({ content: "서버 관리 권한이 있는 사람만 바꿀 수 있어요.", ephemeral: true });
     }
+    const before = typeof store.guild === "function" ? store.guild(guildId) : null;
     const removed = store.removeGuild(guildId);
     // 콘솔에 남긴다 — 서버목록에서 사라진 설정이 "누가 껐는지"를 나중에 되짚을 수 있게.
     const who = interaction.user?.tag || interaction.user?.id || "unknown";
     log(`[clip] 설정 해제 — 길드 ${guildId} · ${who}${removed ? "" : " (켜 둔 설정 없음)"}`);
+    if (removed) {
+      // /서버현황 2페이지 기록 — 하이라이트 알림을 껐습니다.
+      recordEvent(store, {
+        type: "notice_off",
+        guildId,
+        guildName: guildNameOf(interaction, before && before.guildName ? before.guildName : ""),
+        actor: actorNameOf(interaction.user),
+        detail: "하이라이트 알림 끄기",
+        log,
+      });
+    }
     return interaction.reply({
       content: removed ? "이 서버의 하이라이트 알림을 껐어요." : "이 서버에는 켜 둔 알림이 없어요.",
       ephemeral: true,

@@ -38,7 +38,7 @@
 - 방송별 **피크 최대 5개** — 방송 시작 후 몇 초인지, 그때의 채팅량·배수
 - 서버별 구독 설정
 
-`data/` 폴더의 JSON 두 개(`settings.json`, `sessions.json`)에 남고, 재시작해도 유지됩니다. 세션은 최근 400개만 보관합니다.
+`data/` 폴더의 JSON 세 개(`settings.json`, `sessions.json`, `events.json`)에 남고, 재시작해도 유지됩니다. 세션은 최근 400개, 서버 변동 기록(`events.json`)은 최근 100건만 보관합니다.
 
 ## 동작 방식
 
@@ -101,6 +101,7 @@
 - `GET /` — 사람이 보는 상태 화면(방송 중 목록·최근 하이라이트)
 - `GET /health` — 메모리·감시 인원·마지막 확인·저장 현황(JSON). `discord` 는 지금 붙어 있는지, `discordLogin` 은 시도 횟수·마지막 오류입니다.
 - `GET /highlights?member=tabi&limit=10&since=2026-12-14` — 최근 하이라이트(JSON)
+- `GET /events` — 최근 서버 변동 기록(공개 JSON). `/하이라이트 설정`·`/하이라이트 끄기`·봇 초대·추방/이탈·미참여 서버 정리를 `data/events.json` 에 남긴 최근 100건 중 `{ type, guildName, detail, at }` 만 내려줍니다(실행자·길드 id 는 공개하지 않음).
 - `GET /live-stats?member=tabi` — 지금 방송 중인 멤버의 채팅 화력(JSON)
 - `POST /broadcast` — 구독 설정이 걸린 모든 서버의 알림 채널에 공지 임베드 하나를 보냅니다. 개인 봇의 `/클립서버공지` 가 부릅니다.
 
@@ -217,7 +218,8 @@ src/
   commands.js       슬래시 커맨드 정의·응답
   discord.js        봇 로그인·명령어 등록
   store.js          JSON 저장소
-  http.js           /, /health, /highlights, /live-stats, /broadcast
+  http.js           /, /health, /highlights, /events, /live-stats, /broadcast
+  events.js         서버 변동 기록 — 기록 남기기·공개 응답 모양
   broadcast.js      POST /broadcast — 구독 서버 전체 공지(임베드 한 장)
 tests/              node:test 단위 테스트
 scripts/            실제 응답으로 확인하는 점검 스크립트

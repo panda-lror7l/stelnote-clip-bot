@@ -4,6 +4,7 @@
 //   GET  /health      기계가 보는 상태(JSON)
 //   GET  /highlights  최근 하이라이트(JSON) — ?member=tabi&limit=10&since=2026-12-14
 //   GET  /live-stats  방송 중인 멤버의 지금 채팅 화력(JSON) — ?member=tabi
+//   GET  /events      최근 서버 변동 기록(공개 JSON) — ?limit=50 · 실행자·길드 id 없이 이름·종류·요약·시각만
 //   POST /broadcast   구독 서버 전체 공지 (시크릿 필요) — 개인 봇 /클립서버공지 가 부른다
 
 import http from "node:http";
@@ -11,6 +12,7 @@ import { findMember } from "./members.js";
 import { videoUrl } from "./chzzk.js";
 import { kstDate, kstDateTime, stamp, humanDuration, clampInt, oneLine } from "./util.js";
 import { runBroadcast, readBroadcastSecret, secretMatches, BROADCAST_BODY_MAX } from "./broadcast.js";
+import { publicEvents, PUBLIC_EVENT_LIMIT } from "./events.js";
 
 function json(res, status, body) {
   const text = JSON.stringify(body, null, 2);
@@ -98,6 +100,14 @@ function highlightsBody(ctx, url) {
     .map(sessionView);
 
   return { ok: true, member: member ? member.id : "", count: sessions.length, sessions };
+}
+
+function eventsBody(ctx, url) {
+  const asked = url.searchParams.get("limit");
+  const limit = asked === null || asked === "" ? PUBLIC_EVENT_LIMIT : clampInt(asked, 1, PUBLIC_EVENT_LIMIT, PUBLIC_EVENT_LIMIT);
+  const rows = ctx.store && typeof ctx.store.events === "function" ? ctx.store.events({ limit }) : [];
+  const events = publicEvents(rows, { limit });
+  return { ok: true, count: events.length, events };
 }
 
 function liveStatsBody(ctx, url) {
@@ -203,7 +213,7 @@ function pageBody(ctx) {
   <h2>최근 하이라이트</h2>
   <table><thead><tr><th>멤버</th><th>방송</th><th>시작</th><th class="num">길이</th><th>피크</th></tr></thead><tbody>${recentRows}</tbody></table>
   <footer>마지막 확인 ${body.collector.lastPollAt ? escapeHtml(kstDateTime(body.collector.lastPollAt)) : "아직"} ·
-  가동 ${humanDuration(body.uptimeSec) || "0초"} · <a href="/health">상태 JSON</a> · <a href="/live-stats">실시간 화력 JSON</a> · <a href="/highlights">하이라이트 JSON</a></footer>
+  가동 ${humanDuration(body.uptimeSec) || "0초"} · <a href="/health">상태 JSON</a> · <a href="/live-stats">실시간 화력 JSON</a> · <a href="/highlights">하이라이트 JSON</a> · <a href="/events">서버 변동 기록 JSON</a></footer>
 </main>
 </body>
 </html>`;
@@ -305,6 +315,7 @@ async function handleRequest(req, res, ctx) {
   }
 
   if (path === "/health") return json(res, 200, healthBody(ctx));
+  if (path === "/events") return json(res, 200, eventsBody(ctx, url));
   if (path === "/highlights") return json(res, 200, highlightsBody(ctx, url));
   if (path === "/live-stats") {
     const result = liveStatsBody(ctx, url);

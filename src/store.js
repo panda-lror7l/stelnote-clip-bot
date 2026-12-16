@@ -2,6 +2,7 @@
 //
 //   {DATA_DIR}/settings.json   길드별 구독 설정, 멤버별 마지막 방송, 누적 카운터
 //   {DATA_DIR}/sessions.json   방송 세션과 피크(방송당 최대 5개), 다시보기 연결 결과
+//   {DATA_DIR}/events.json     서버 변동 기록 — 알림 설정·해제·참여·추방 (최근 100건)
 //
 // 쓰기는 2초 모아서 한 번에 하고, 임시 파일에 쓴 뒤 이름을 바꿔 반쯤 쓰인 파일이 남지 않게 한다.
 // 세션은 최근 MAX_SESSIONS개만 남겨 메모리·디스크가 계속 커지지 않는다.
@@ -13,9 +14,13 @@ import { normalizeMode } from "./modes.js";
 export const STORE_VERSION = 1;
 export const MAX_SESSIONS = 400;
 export const MAX_PEAKS = 5;
+export const MAX_EVENTS = 100;
 
 const SETTINGS_FILE = "settings.json";
 const SESSIONS_FILE = "sessions.json";
+const EVENTS_FILE = "events.json";
+
+export const EVENT_TYPES = ["notice_on", "notice_off", "join", "leave"];
 
 function readJson(file, fallback) {
   try {
@@ -47,6 +52,33 @@ function emptySessions() {
   return { version: STORE_VERSION, sessions: [], savedAt: 0 };
 }
 
+function emptyEvents() {
+  return { version: STORE_VERSION, events: [], savedAt: 0 };
+}
+
+function cleanText(value, max) {
+  return String(value == null ? "" : value)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+/** 이벤트 한 줄을 다듬는다 — 종류가 없거나 모르는 종류이면 null. */
+export function normalizeEvent(input, now = Date.now()) {
+  if (!input || typeof input !== "object") return null;
+  const type = String(input.type || "").trim();
+  if (!EVENT_TYPES.includes(type)) return null;
+  const at = Number(input.at);
+  return {
+    type,
+    guildId: String(input.guildId || ""),
+    guildName: cleanText(input.guildName, 80),
+    actor: cleanText(input.actor, 60),
+    detail: cleanText(input.detail, 120),
+    at: Number.isFinite(at) && at > 0 ? at : now,
+  };
+}
+
 function normalizeGuild(raw) {
   if (!raw || typeof raw !== "object") return null;
   const channelId = String(raw.channelId || "").replace(/\D/g, "");
@@ -55,6 +87,7 @@ function normalizeGuild(raw) {
   const mode = normalizeMode(raw.mode);
   return {
     channelId,
+    guildName: cleanText(raw.guildName, 80),
     members,
     mode,
     digestDate: String(raw.digestDate || ""),
@@ -76,6 +109,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
 
   const settingsPath = path.join(base, SETTINGS_FILE);
   const sessionsPath = path.join(base, SESSIONS_FILE);
+  const eventsPath = path.join(base, EVENTS_FILE);
 
   const settings = { ...emptySettings(), ...readJson(settingsPath, emptySettings()) };
   settings.guilds = settings.guilds && typeof settings.guilds === "object" ? settings.guilds : {};
@@ -85,8 +119,12 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
   const sessionData = { ...emptySessions(), ...readJson(sessionsPath, emptySessions()) };
   const sessions = Array.isArray(sessionData.sessions) ? sessionData.sessions : [];
 
+  const eventsData = { ...emptyEvents(), ...readJson(eventsPath, emptyEvents()) };
+  const events = Array.isArray(eventsData.events) ? eventsData.events.filter((row) => row && typeof row === "object" && row.type) : [];
+
   let settingsDirty = false;
   let sessionsDirty = false;
+  let eventsDirty = false;
   let timer = null;
 
   function schedule() {
@@ -122,6 +160,16 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
         log(`[store] 세션을 저장하지 못했어요 — ${error && error.message ? error.message : error}`);
       }
     }
+    if (eventsDirty || force) {
+      eventsData.events = events;
+      eventsData.savedAt = now();
+      try {
+        writeJson(eventsPath, eventsData);
+        eventsDirty = false;
+      } catch (error) {
+        log(`[store] 기록을 저장하지 못했어요 — ${error && error.message ? error.message : error}`);
+      }
+    }
   }
 
   function touchSettings() {
@@ -132,6 +180,27 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
   function touchSessions() {
     sessionsDirty = true;
     schedule();
+  }
+
+  function touchEvents() {
+    eventsDirty = true;
+    schedule();
+  }
+
+  /** 서버 변동 기록 하나를 맨 앞에 더한다(최근 MAX_EVENTS건). */
+  function addEvent(input) {
+    const row = normalizeEvent(input, now());
+    if (!row) return null;
+    events.unshift(row);
+    if (events.length > MAX_EVENTS) events.length = MAX_EVENTS;
+    touchEvents();
+    return row;
+  }
+
+  /** 최근 서버 변동 기록(최신순). */
+  function recentEvents({ limit = MAX_EVENTS } = {}) {
+    const size = Math.max(1, Math.min(MAX_EVENTS, Number(limit) || MAX_EVENTS));
+    return events.slice(0, size);
   }
 
   function trimSessions() {
@@ -163,7 +232,9 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
   function setGuild(guildId, input = {}) {
     const id = String(guildId || "").replace(/\D/g, "");
     if (!id) return null;
-    const next = normalizeGuild({ ...input, updatedAt: now() });
+    // 길드 이름을 함께 받으면 저장해 둔다 — 나중에 서버가 사라져도 기록에 이름을 남길 수 있게.
+    const previousName = settings.guilds[id] && settings.guilds[id].guildName ? settings.guilds[id].guildName : "";
+    const next = normalizeGuild({ ...input, guildName: input.guildName || previousName, updatedAt: now() });
     if (!next) return null;
     settings.guilds[id] = next;
     touchSettings();
@@ -427,5 +498,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     digestTargets,
     bumpCounter,
     stats,
+    addEvent,
+    events: recentEvents,
   };
 }

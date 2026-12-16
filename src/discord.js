@@ -7,12 +7,15 @@
 //
 // 서버 설정 정리 — 봇을 내보낸 서버에 남은 설정은 붙을 때(ClientReady) 한 번 훑어 지우고,
 // 살아 있는 동안 나가면(GuildDelete) 그 자리에서 지운다.
+// 서버 변동(참여·추방/이탈·미참여 정리)은 data/events.json 에 남겨 /서버현황 2페이지에 보여 줍니다.
+// 처음 붙을 때 이미 들어가 있던 서버는 '이미 알던 서버'로만 적고 참여 기록을 만들지 않습니다.
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
 import { handleDashboardReport, dashboardReportModal, handleReport } from "./report.js";
 import { REPLY_BUTTON_PREFIX, REPLY_MODAL_PREFIX, handleReplyButton, handleReplyModal } from "./reply.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
+import { recordEvent } from "./events.js";
 
 const PRESENCE = "치지직 하이라이트 감시 중";
 
@@ -83,6 +86,98 @@ export function forgetGuild({ store, guild, log = () => {} }) {
 }
 
 /**
+ * 서버 참여·이탈을 지켜보며 변동 기록을 남긴다.
+ *  · ClientReady(onReady): 지금 들어가 있는 서버를 기준선으로만 적는다 — 참여 기록을 만들지 않는다.
+ *    대신 이미 나간 서버의 남은 설정을 정리하고 '추방/이탈' 기록을 남긴다.
+ *  · onGuildCreate: 기준선에 없던 새 서버만 '참여' 로 남긴다(첫 가동 때 기존 서버 도배 방지).
+ *  · onGuildDelete: 살아 있는 동안 나간 서버를 '추방/이탈' 로 남기고 설정을 정리한다.
+ */
+export function createGuildTracker({ store, log = () => {} } = {}) {
+  const known = new Set();
+  const names = new Map();
+  let readySeen = false;
+
+  function onReady(ready) {
+    const cache = ready && ready.guilds && ready.guilds.cache ? ready.guilds.cache : new Map();
+    known.clear();
+    names.clear();
+    for (const [id, guild] of cache) {
+      const sid = String(id);
+      known.add(sid);
+      names.set(sid, String((guild && guild.name) || ""));
+    }
+    const orphanRows =
+      store && typeof store.guilds === "function"
+        ? store.guilds().filter((row) => row && row.id && !known.has(String(row.id)))
+        : [];
+    const orphans = pruneOrphanGuilds({ store, guilds: cache, log });
+    const orphanSet = new Set(orphans.map(String));
+    for (const row of orphanRows) {
+      const id = String(row.id);
+      if (!orphanSet.has(id)) continue;
+      recordEvent(store, {
+        type: "leave",
+        guildId: id,
+        guildName: row.guildName || names.get(id) || "",
+        actor: "",
+        detail: "미참여 서버 정리",
+        log,
+      });
+    }
+    readySeen = true;
+    return orphans;
+  }
+
+  function onCreate(guild) {
+    const id = String((guild && guild.id) || "");
+    if (!id) return false;
+    const name = String((guild && guild.name) || "");
+    if (!readySeen || known.has(id)) {
+      // 붙기 전(또는 이미 아는 서버)은 기준선에만 더한다 — 가짜 참여 기록을 만들지 않는다.
+      known.add(id);
+      if (name) names.set(id, name);
+      return false;
+    }
+    known.add(id);
+    names.set(id, name);
+    recordEvent(store, {
+      type: "join",
+      guildId: id,
+      guildName: name,
+      actor: "",
+      detail: "봇 초대",
+      log,
+    });
+    return true;
+  }
+
+  function onDelete(guild) {
+    const id = String((guild && guild.id) || "");
+    if (!id) return false;
+    const name = String((guild && guild.name) || names.get(id) || "");
+    try {
+      forgetGuild({ store, guild, log });
+    } catch (error) {
+      log(`[discord] 서버 이탈 정리 실패 — ${describe(error)}`);
+    }
+    if (!readySeen || !known.has(id)) return false;
+    known.delete(id);
+    names.delete(id);
+    recordEvent(store, {
+      type: "leave",
+      guildId: id,
+      guildName: name,
+      actor: "",
+      detail: "봇이 서버에서 나갔어요",
+      log,
+    });
+    return true;
+  }
+
+  return { onReady, onCreate, onDelete, isReady: () => readySeen, knownGuilds: known };
+}
+
+/**
  * 봇을 켠다. 로그인은 기다리지 않고 뒤에서 계속 시도한다 — 수집·다시보기·상태 서버는
  * 디스코드와 상관없이 먼저 돌아야 하기 때문이다.
  * @returns {Client}
@@ -90,6 +185,7 @@ export function forgetGuild({ store, guild, log = () => {} }) {
 export function startDiscordBot({ store, collector, config, log = () => {}, state = null, wait = defaultWait, checkMs = CONNECTION_CHECK_MS, graceMs = CONNECTION_GRACE_MS }) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   const token = config.discordToken;
+  const guildTracker = createGuildTracker({ store, log });
 
   client.once(Events.ClientReady, async (ready) => {
     log(`[discord] 로그인 — ${ready.user.tag} · 서버 ${ready.guilds.cache.size}곳`);
@@ -102,20 +198,30 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
     } catch (e) {
       // 상태 문구는 없어도 그만.
     }
-    const orphans = pruneOrphanGuilds({ store, guilds: ready.guilds.cache, log });
+    let orphans = [];
+    try {
+      orphans = guildTracker.onReady(ready);
+    } catch (error) {
+      log(`[discord] 서버 기준선을 적지 못했어요 — ${describe(error)}`);
+    }
     if (orphans.length) remember(state, { prunedGuilds: orphans.length });
     await registerCommands(ready, log);
   });
 
   client.on(Events.GuildDelete, (guild) => {
     try {
-      forgetGuild({ store, guild, log });
+      guildTracker.onDelete(guild);
     } catch (error) {
       log(`[discord] 서버 이탈 정리 실패 — ${describe(error)}`);
     }
   });
 
   client.on(Events.GuildCreate, async (guild) => {
+    try {
+      guildTracker.onCreate(guild);
+    } catch (error) {
+      log(`[discord] 서버 참여를 기록하지 못했어요 — ${describe(error)}`);
+    }
     try {
       await guild.commands.set(commandDefinitions());
       log(`[discord] ${guild.name} 명령어 등록`);
