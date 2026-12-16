@@ -151,6 +151,7 @@ curl -s http://127.0.0.1:7042/live-stats | head -40
 | 이름 | 기본값 | 설명 |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | (없음) | 넣으면 디스코드 봇도 함께 켜집니다. 없으면 수집만 |
+| `CLIP_BOT_TOKEN` | (없음) | `DISCORD_TOKEN` 대신 쓸 수 있는 이름 — 한 프로세스에서 다른 봇과 함께 돌릴 때 이 이름을 먼저 봅니다 |
 | `BROADCAST_SECRET` | (없음) | `POST /broadcast` 인증 시크릿 — 개인 봇(`tabi-my-bot`)의 `CLIP_BROADCAST_SECRET` 과 같은 값. 비우면 공지 수신을 끕니다 |
 | `PORT` | `7042` | 상태 서버 포트 |
 | `DATA_DIR` | `/home/container/data` (없으면 `./data`) | JSON 저장 위치 |
@@ -201,6 +202,7 @@ node scripts/live-stats-check.mjs {채널ID}  # 그 채널에 붙어 /live-stats
 index.js            시작 파일(src/index.js 를 부름)
 src/
   index.js          감시·다시보기·봇·상태 서버 조립
+  start.js          startClipBot() — 한 프로세스 안에서 다른 봇과 함께 켜고 stop() 으로 조용히 닫는다
   collector.js      15명 방송 상태 확인 + 방송 중인 멤버만 채팅 연결
   chat.js           치지직 채팅 웹소켓(읽기 전용)
   chzzk.js          치지직 공개 API와 다시보기 시점 주소

@@ -106,3 +106,9 @@ test("워밍업은 WARMUP_MS 하나로, 실시간·클립만 따로도 바꾼다
   assert.equal(split.realtime.warmupMs, 300000);
   assert.equal(split.fire.warmupMs, 1800000);
 });
+
+test("한 프로세스에 봇이 둘일 때 — CLIP_BOT_TOKEN 이 DISCORD_TOKEN 보다 먼저다", () => {
+  assert.equal(createConfig({ CLIP_BOT_TOKEN: "clip-token", DISCORD_TOKEN: "other" }).discordToken, "clip-token");
+  assert.equal(createConfig({ DISCORD_TOKEN: "only-discord" }).discordToken, "only-discord", "혼자 쓸 때는 그대로");
+  assert.equal(createConfig({ CLIP_BOT_TOKEN: "" }).discordToken, "", "빈 값은 토큰이 아니다");
+});

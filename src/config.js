@@ -77,7 +77,8 @@ export function createConfig(env = process.env) {
     dataDir: dataDirOf(env),
     // /대시보드 가 보여 줄 메모리 한도 — 호스팅 서버가 바뀌면 환경변수로 맞춘다.
     memoryLimitMb: clampInt(env.MEMORY_LIMIT_MB, 32, 8192, 256),
-    discordToken: String(env.DISCORD_TOKEN || "").trim(),
+    // 한 프로세스에 봇이 둘 이상일 때(개인 봇 컨테이너)는 CLIP_BOT_TOKEN 으로 구분한다.
+    discordToken: String(env.CLIP_BOT_TOKEN || env.DISCORD_TOKEN || "").trim(),
     // POST /broadcast 인증 — 개인 봇(tabi-my-bot)과 같은 값을 쓴다. 비어 있으면 공지 수신을 끈다.
     broadcastSecret: String(env.BROADCAST_SECRET || "").trim(),
     // /제보 — 표와 채널 자리는 여기에만 둔다(로그·화면에 찍지 않는다).
