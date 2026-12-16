@@ -4,6 +4,9 @@
 //     ① 시작할 때 login 이 실패하면 15초→5분까지 간격을 늘려 가며 계속 다시 시도
 //     ② 붙은 뒤에도 2분 넘게 연결이 없으면 클라이언트를 정리하고 새로 로그인
 //   토큰이 틀린 경우(401·403)만 다시 시도하지 않는다.
+//
+// 서버 설정 정리 — 봇을 내보낸 서버에 남은 설정은 붙을 때(ClientReady) 한 번 훑어 지우고,
+// 살아 있는 동안 나가면(GuildDelete) 그 자리에서 지운다.
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
@@ -43,6 +46,43 @@ function remember(state, patch) {
 }
 
 /**
+ * 봇이 더 이상 들어가 있지 않은 서버의 설정을 지운다.
+ * 봇을 내보낸 서버에 설정이 남아 있으면 /서버현황의 설정 수와 실제 참여 서버가 어긋난다.
+ * @param {{store: object, guilds: any, log?: Function}} input guilds 는 ready.guilds.cache (키가 길드 id)
+ * @returns {string[]} 지운 길드 id
+ */
+export function pruneOrphanGuilds({ store, guilds, log = () => {} }) {
+  const live = guilds && typeof guilds.keys === "function" ? new Set([...guilds.keys()].map(String)) : new Set();
+  const removed = [];
+  const rows = store && typeof store.guilds === "function" ? store.guilds() : [];
+  for (const row of rows) {
+    const id = String((row && row.id) || "");
+    if (!id || live.has(id)) continue;
+    if (!store.removeGuild(id)) continue;
+    removed.push(id);
+    log(`[clip] 미참여 서버 설정 정리 — 길드 ${id}`);
+  }
+  // 바로 디스크에 남긴다 — 정리하다 다시 시작해도 유령 설정이 되살아나지 않게.
+  if (removed.length && typeof store.flush === "function") store.flush();
+  return removed;
+}
+
+/**
+ * 봇이 서버에서 나갔을 때 그 서버 설정을 지운다(discord.js 는 진짜 이탈에만 GuildDelete 를 준다).
+ * @returns {boolean} 지웠으면 true
+ */
+export function forgetGuild({ store, guild, log = () => {} }) {
+  const id = String((guild && guild.id) || "");
+  if (!id || !store) return false;
+  const had = typeof store.guild === "function" ? store.guild(id) : null;
+  if (!had) return false;
+  if (!store.removeGuild(id)) return false;
+  log(`[clip] 서버 이탈로 설정 정리 — 길드 ${id}`);
+  if (typeof store.flush === "function") store.flush();
+  return true;
+}
+
+/**
  * 봇을 켠다. 로그인은 기다리지 않고 뒤에서 계속 시도한다 — 수집·다시보기·상태 서버는
  * 디스코드와 상관없이 먼저 돌아야 하기 때문이다.
  * @returns {Client}
@@ -62,7 +102,17 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
     } catch (e) {
       // 상태 문구는 없어도 그만.
     }
+    const orphans = pruneOrphanGuilds({ store, guilds: ready.guilds.cache, log });
+    if (orphans.length) remember(state, { prunedGuilds: orphans.length });
     await registerCommands(ready, log);
+  });
+
+  client.on(Events.GuildDelete, (guild) => {
+    try {
+      forgetGuild({ store, guild, log });
+    } catch (error) {
+      log(`[discord] 서버 이탈 정리 실패 — ${describe(error)}`);
+    }
   });
 
   client.on(Events.GuildCreate, async (guild) => {

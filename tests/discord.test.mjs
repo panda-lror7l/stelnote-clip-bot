@@ -4,9 +4,11 @@ import {
   CONNECTION_GRACE_MS,
   LOGIN_RETRY_MS,
   checkConnection,
+  forgetGuild,
   isFatalLoginError,
   loginRetryDelay,
   loginUntilReady,
+  pruneOrphanGuilds,
 } from "../src/discord.js";
 
 const TOKEN = "test-token";
@@ -215,4 +217,69 @@ test("연결 확인이 겹쳐도 로그인은 한 번만 한다", async () => {
   assert.equal(result, "reconnecting");
   assert.equal(client.calls.login, 0);
   assert.equal(typeof release, "undefined");
+});
+
+/** 실제 store 처럼 길드 설정을 들고 있는 작은 가짜 저장소. */
+function guildStore(ids) {
+  const rows = new Map(ids.map((id) => [String(id), { channelId: "111", members: "all", mode: "instant" }]));
+  const calls = { flush: 0 };
+  return {
+    calls,
+    guilds() {
+      return [...rows.entries()].map(([id, row]) => ({ id, ...row }));
+    },
+    guild(id) {
+      const row = rows.get(String(id));
+      return row ? { id: String(id), ...row } : null;
+    },
+    removeGuild(id) {
+      return rows.delete(String(id));
+    },
+    flush() {
+      calls.flush += 1;
+    },
+    left() {
+      return [...rows.keys()];
+    },
+  };
+}
+
+test("붙을 때 — 봇이 나간 서버의 설정만 지우고 로그를 남긴다", () => {
+  const store = guildStore(["1", "479200918093430794"]);
+  const { lines, log } = quiet();
+  // ready.guilds.cache 처럼 keys() 를 가진 Map
+  const cache = new Map([["1", {}]]);
+
+  const removed = pruneOrphanGuilds({ store, guilds: cache, log });
+
+  assert.deepEqual(removed, ["479200918093430794"]);
+  assert.deepEqual(store.left(), ["1"]);
+  assert.match(lines.join("\n"), /\[clip\] 미참여 서버 설정 정리 — 길드 479200918093430794/);
+  assert.equal(store.calls.flush, 1, "정리한 뒤 바로 디스크에 남긴다");
+});
+
+test("붙을 때 — 나간 서버가 없으면 아무것도 지우지 않는다", () => {
+  const store = guildStore(["1", "2"]);
+  const { lines, log } = quiet();
+  const removed = pruneOrphanGuilds({ store, guilds: new Map([["1", {}], ["2", {}]]), log });
+
+  assert.deepEqual(removed, []);
+  assert.deepEqual(store.left(), ["1", "2"]);
+  assert.equal(lines.length, 0);
+  assert.equal(store.calls.flush, 0);
+});
+
+test("서버에서 나가면 그 서버 설정을 지우고 로그를 남긴다", () => {
+  const store = guildStore(["1", "2"]);
+  const { lines, log } = quiet();
+
+  assert.equal(forgetGuild({ store, guild: { id: "2" }, log }), true);
+  assert.deepEqual(store.left(), ["1"]);
+  assert.match(lines.join("\n"), /\[clip\] 서버 이탈로 설정 정리 — 길드 2/);
+  assert.equal(store.calls.flush, 1);
+
+  // 설정이 없던 서버는 지울 것도, 로그도 없다.
+  assert.equal(forgetGuild({ store, guild: { id: "2" }, log }), false);
+  assert.equal(lines.length, 1);
+  assert.equal(forgetGuild({ store, guild: null, log }), false);
 });

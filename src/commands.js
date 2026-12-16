@@ -268,6 +268,9 @@ export async function handleCommand({ interaction, store, collector, log = () =>
       return interaction.reply({ content: "서버 관리 권한이 있는 사람만 바꿀 수 있어요.", ephemeral: true });
     }
     const removed = store.removeGuild(guildId);
+    // 콘솔에 남긴다 — 서버목록에서 사라진 설정이 "누가 껐는지"를 나중에 되짚을 수 있게.
+    const who = interaction.user?.tag || interaction.user?.id || "unknown";
+    log(`[clip] 설정 해제 — 길드 ${guildId} · ${who}${removed ? "" : " (켜 둔 설정 없음)"}`);
     return interaction.reply({
       content: removed ? "이 서버의 하이라이트 알림을 껐어요." : "이 서버에는 켜 둔 알림이 없어요.",
       ephemeral: true,

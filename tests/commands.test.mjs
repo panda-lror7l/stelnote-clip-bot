@@ -207,3 +207,54 @@ test("hasHighlight — 다시보기와 시점이 모두 있어야 한다", () =>
   assert.equal(hasHighlight({ videoNo: 1, peaks: [] }), false);
   assert.equal(hasHighlight(null), false);
 });
+
+test("끄기 — 설정을 지우고 콘솔에 누가 껐는지 남긴다", async () => {
+  const removed = [];
+  const store = {
+    removeGuild: (id) => {
+      removed.push(id);
+      return true;
+    },
+  };
+  const lines = [];
+  const interaction = {
+    guildId: "1546731361757569125",
+    memberPermissions: { has: () => true },
+    user: { tag: "지용#0001", id: "900000000000000001" },
+    options: { getSubcommand: () => "끄기" },
+    reply: async (payload) => {
+      interaction.replied = payload;
+      return payload;
+    },
+  };
+
+  await handleCommand({ interaction, store, collector: {}, log: (line) => lines.push(String(line)) });
+
+  assert.deepEqual(removed, ["1546731361757569125"]);
+  assert.match(interaction.replied.content, /껐어요/);
+  assert.match(lines.join("\n"), /\[clip\] 설정 해제 — 길드 1546731361757569125 · 지용#0001/);
+});
+
+test("끄기 — 켜 둔 설정이 없을 때도 콘솔에 남긴다", async () => {
+  const lines = [];
+  const interaction = {
+    guildId: "1",
+    memberPermissions: { has: () => true },
+    user: { id: "900000000000000002" },
+    options: { getSubcommand: () => "끄기" },
+    reply: async (payload) => {
+      interaction.replied = payload;
+      return payload;
+    },
+  };
+
+  await handleCommand({
+    interaction,
+    store: { removeGuild: () => false },
+    collector: {},
+    log: (line) => lines.push(String(line)),
+  });
+
+  assert.match(interaction.replied.content, /켜 둔 알림이 없어요/);
+  assert.match(lines.join("\n"), /\[clip\] 설정 해제 — 길드 1 · 900000000000000002 \(켜 둔 설정 없음\)/);
+});
