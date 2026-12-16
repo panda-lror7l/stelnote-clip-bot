@@ -13,6 +13,10 @@ import { videoUrl } from "./chzzk.js";
 import { MODE_CHOICES, MODE_DEFAULT, MODE_LABEL, modeSendsRealtime } from "./modes.js";
 import { kstDateTime, stamp, oneLine } from "./util.js";
 
+// `/하이라이트 보기` 가 훑을 최근 세션 수. 저장된 방송이 이보다 많아도 하이라이트가 있는
+// 방송은 사실상 여기 안에 들어온다(한 번에 500개를 넘게 쌓이지 않는다).
+const HIGHLIGHT_SCAN = 500;
+
 export const MEMBER_CHOICES = [
   { name: "전체 멤버", value: "all" },
   ...MEMBERS.map((m) => ({ name: m.name, value: m.id })),
@@ -180,16 +184,24 @@ export function describeStatus({ collector, store, now = Date.now() }) {
   return lines.join("\n");
 }
 
-/** 최근 하이라이트 목록 문구(최대 10개). */
-export function describeRecent(sessions, { memberId = "" } = {}) {
-  const rows = (sessions || []).filter((s) => s.videoNo && s.peaks && s.peaks.length);
+/** 다시보기 주소와 하이라이트 시점이 모두 있는 방송인지. */
+export function hasHighlight(session) {
+  return Boolean(session && session.videoNo && session.peaks && session.peaks.length);
+}
+
+/** 최근 하이라이트 목록 문구(기본 10개, limit 으로 조절). */
+export function describeRecent(sessions, { memberId = "", limit = 10 } = {}) {
+  // 자르기 전에 하이라이트가 있는 방송만 남긴다 — 진행 중이라 videoNo 가 없는 방송이
+  // 앞을 차지해도 뒤에 있는 하이라이트가 목록에서 밀려나지 않게.
+  const rows = (sessions || []).filter(hasHighlight);
   if (!rows.length) {
     return memberId
       ? `${findMember(memberId)?.name || "그 멤버"}의 하이라이트가 아직 없어요.`
       : "아직 저장된 하이라이트가 없어요. 방송이 끝나고 다시보기가 올라오면 채워져요.";
   }
+  const count = Math.max(1, Number(limit) || 10);
   return rows
-    .slice(0, 10)
+    .slice(0, count)
     .map((s) => {
       const peak = s.peaks[0];
       const member = findMember(s.memberId);
@@ -234,14 +246,11 @@ export async function handleCommand({ interaction, store, collector, log = () =>
     const value = interaction.options.getString("멤버") || "";
     const memberId = value && value !== "all" ? parseMemberValue(value) : "";
     const limit = interaction.options.getInteger("개수") || 5;
-    const sessions = store.recent({
-      memberId: Array.isArray(memberId) ? memberId[0] : "",
-      limit: 30,
-    });
+    const one = Array.isArray(memberId) ? memberId[0] : "";
+    // 넉넉히 가져와서 하이라이트가 있는 방송만 골라 limit 개까지만 보여 준다.
+    const sessions = store.recent({ memberId: one, limit: HIGHLIGHT_SCAN });
     return interaction.reply({
-      content: describeRecent(sessions.slice(0, limit), {
-        memberId: Array.isArray(memberId) ? memberId[0] : "",
-      }),
+      content: describeRecent(sessions, { memberId: one, limit }),
       ephemeral: true,
     });
   }

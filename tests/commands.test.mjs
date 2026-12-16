@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettings, describeRecent, describeStatus, MEMBER_CHOICES, MODE_CHOICES } from "../src/commands.js";
+import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettings, describeRecent, describeStatus, handleCommand, hasHighlight, MEMBER_CHOICES, MODE_CHOICES } from "../src/commands.js";
 
 test("명령어 정의 — 디스코드가 받는 모양", () => {
   const commands = commandDefinitions();
@@ -101,4 +101,109 @@ test("상태 문구", () => {
   assert.match(text, /감시 인원 · 15명/);
   assert.match(text, /방송 중 · 1명/);
   assert.equal(MEMBER_CHOICES.length, 16);
+});
+
+// 회귀: 최신 세션이 진행 중 생방(videoNo 없음)으로 채워져 있어도, 그 뒤에 있는
+// 다시보기 + 하이라이트 세션이 `/하이라이트 보기` 에서 빠지지 않아야 한다.
+function liveSession(i) {
+  return {
+    memberId: "tabi",
+    memberName: "아라하시 타비",
+    title: `진행 중 방송 ${i}`,
+    openAt: 1800000000000 + i,
+    ended: false,
+    peaks: [],
+  };
+}
+
+function doneSession(videoNo, memberId = "tabi") {
+  return {
+    memberId,
+    memberName: "아라하시 타비",
+    title: `끝난 방송 ${videoNo}`,
+    videoNo,
+    ended: true,
+    peaks: [{ offsetSec: 2530, reason: "채팅 3.4배", count: 34 }],
+  };
+}
+
+/** 실제 store.recent 와 같이 최신순으로 limit 개까지만 돌려주는 가짜 저장소. */
+function fakeStore(all) {
+  return {
+    recent({ memberId = "", limit = 10 } = {}) {
+      const rows = [];
+      for (const s of all) {
+        if (memberId && s.memberId !== String(memberId)) continue;
+        rows.push(s);
+        if (rows.length >= limit) break;
+      }
+      return rows;
+    },
+  };
+}
+
+function viewInteraction({ member = null, count = null } = {}) {
+  const interaction = {
+    guildId: "guild-1",
+    memberPermissions: { has: () => false },
+    options: {
+      getSubcommand: () => "보기",
+      getString: () => member,
+      getInteger: () => count,
+    },
+    reply: async (payload) => {
+      interaction.replied = payload;
+      return payload;
+    },
+  };
+  return interaction;
+}
+
+test("최근 목록 — 진행 중 생방이 앞에 몰려도 하이라이트는 보인다", async () => {
+  const all = [...Array.from({ length: 10 }, (_, i) => liveSession(i)), doneSession(16540256)];
+
+  // describeRecent 는 자르기 전에 거른다.
+  const text = describeRecent(all, { limit: 5 });
+  assert.doesNotMatch(text, /아직 저장된 하이라이트가 없어요/);
+  assert.match(text, /16540256/);
+
+  // 실제 명령 흐름도 같아야 한다(예전엔 앞 5개를 잘라 넘겨서 빈 목록이 됐다).
+  const interaction = viewInteraction({ count: 5 });
+  await handleCommand({ interaction, store: fakeStore(all), collector: {} });
+  assert.match(interaction.replied.content, /16540256/);
+  assert.doesNotMatch(interaction.replied.content, /아직 저장된 하이라이트가 없어요/);
+});
+
+test("최근 목록 — 개수 옵션만큼만, 최신 하이라이트부터", async () => {
+  const all = [...Array.from({ length: 12 }, (_, i) => liveSession(i)), doneSession(20000001), doneSession(20000002)];
+  const interaction = viewInteraction({ count: 1 });
+  await handleCommand({ interaction, store: fakeStore(all), collector: {} });
+  const lines = interaction.replied.content.split("\n");
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /20000001/);
+
+  const two = viewInteraction({ count: 2 });
+  await handleCommand({ interaction: two, store: fakeStore(all), collector: {} });
+  assert.equal(two.replied.content.split("\n").length, 2);
+
+  // 옵션을 안 넣으면 기본 5개
+  const five = viewInteraction();
+  const many = [...Array.from({ length: 8 }, (_, i) => doneSession(30000000 + i)), ...Array.from({ length: 4 }, (_, i) => liveSession(i))];
+  await handleCommand({ interaction: five, store: fakeStore(many), collector: {} });
+  assert.equal(five.replied.content.split("\n").length, 5);
+});
+
+test("최근 목록 — 멤버를 고르면 그 멤버 것만", async () => {
+  const all = [...Array.from({ length: 6 }, (_, i) => liveSession(i)), doneSession(16540256, "tabi"), doneSession(16540999, "lize")];
+  const interaction = viewInteraction({ member: "아카네 리제" });
+  await handleCommand({ interaction, store: fakeStore(all), collector: {} });
+  assert.match(interaction.replied.content, /16540999/);
+  assert.doesNotMatch(interaction.replied.content, /16540256/);
+});
+
+test("hasHighlight — 다시보기와 시점이 모두 있어야 한다", () => {
+  assert.equal(hasHighlight(doneSession(1)), true);
+  assert.equal(hasHighlight(liveSession(0)), false);
+  assert.equal(hasHighlight({ videoNo: 1, peaks: [] }), false);
+  assert.equal(hasHighlight(null), false);
 });
