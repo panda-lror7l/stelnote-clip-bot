@@ -16,6 +16,7 @@ import { notifySession, runDigestForGuild, notifyRealtime, guildWantsMember } fr
 import { modeSendsDigest, modeSendsRealtime } from "./modes.js";
 import { startDiscordBot } from "./discord.js";
 import { kstDate, kstHour } from "./util.js";
+import { isQuietAt } from "./quiet.js";
 
 const defaultLog = (...args) => console.log(new Date().toISOString(), ...args);
 
@@ -40,9 +41,14 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
     // 테스트에서 진짜 치지직을 부르지 않게 갈아 끼울 수 있다.
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(openChatImpl ? { openChatImpl } : {}),
-    // 실시간 알림을 구독한 서버가 있을 때만 숫자를 들여다본다.
-    wantsRealtime: (memberId) =>
-      store.guilds().some((guild) => modeSendsRealtime(guild.mode) && guildWantsMember(guild, memberId)),
+    // 실시간 알림을 구독한 서버들의 민감도 목록 — 방해금지 시간대의 서버는 여기서 먼저 뺀다.
+    realtimeLevels: (memberId, at) =>
+      store
+        .guilds()
+        .filter(
+          (guild) => modeSendsRealtime(guild.mode) && guildWantsMember(guild, memberId) && !isQuietAt(guild, at)
+        )
+        .map((guild) => guild.sensitivity),
     onRealtime: (event) => {
       if (!client) return null;
       return notifyRealtime({ client, store, event, log }).then((sent) => {

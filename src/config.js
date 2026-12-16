@@ -106,6 +106,8 @@ export function createConfig(env = process.env) {
     realtime: {
       ratio: positiveNumber(env.REALTIME_RATIO, 2.2),
       minPerMin: clampInt(env.REALTIME_MIN_PER_MIN, 5, 2000, 30),
+      // 봇을 재시작·재접속한 직후 평소 기준선이 빈 상태에서 가짜 급등이 뜨지 않게 — 기본 6칸(60초)
+      minWindows: clampInt(env.REALTIME_MIN_WINDOWS, 1, 60, 6),
       // ? 반응이 몰렸을 때 — 비율·분당 건수·배수를 따로 둔다.
       questionShare: shareOf(env.REALTIME_QUESTION_SHARE, 0.25),
       questionMinPerMin: clampInt(env.REALTIME_QUESTION_MIN_PER_MIN, 5, 2000, 24),

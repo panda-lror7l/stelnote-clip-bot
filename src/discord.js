@@ -14,6 +14,7 @@ import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
 import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
 import { handleDashboardReport, dashboardReportModal, handleReport } from "./report.js";
 import { REPLY_BUTTON_PREFIX, REPLY_MODAL_PREFIX, handleReplyButton, handleReplyModal } from "./reply.js";
+import { TIMELINE_BUTTON_PREFIX, handleTimelineButton } from "./timeline.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 import { recordEvent } from "./events.js";
 
@@ -65,6 +66,15 @@ export function pruneOrphanGuilds({ store, guilds, log = () => {} }) {
     removed.push(id);
     log(`[clip] 미참여 서버 설정 정리 — 길드 ${id}`);
   }
+  // `/봇 공지받기` 만 켜 둔 서버도 함께 정리한다.
+  const announcements = store && typeof store.announcements === "function" ? store.announcements() : [];
+  for (const ann of announcements) {
+    const id = String((ann && ann.guildId) || "");
+    if (!id || live.has(id)) continue;
+    if (typeof store.removeAnnouncement !== "function" || !store.removeAnnouncement(id)) continue;
+    if (!removed.includes(id)) removed.push(id);
+    log(`[clip] 미참여 서버 공지 설정 정리 — 길드 ${id}`);
+  }
   // 바로 디스크에 남긴다 — 정리하다 다시 시작해도 유령 설정이 되살아나지 않게.
   if (removed.length && typeof store.flush === "function") store.flush();
   return removed;
@@ -78,8 +88,10 @@ export function forgetGuild({ store, guild, log = () => {} }) {
   const id = String((guild && guild.id) || "");
   if (!id || !store) return false;
   const had = typeof store.guild === "function" ? store.guild(id) : null;
-  if (!had) return false;
-  if (!store.removeGuild(id)) return false;
+  const removedGuild = had ? Boolean(store.removeGuild(id)) : false;
+  const removedAnnouncement =
+    typeof store.removeAnnouncement === "function" ? Boolean(store.removeAnnouncement(id)) : false;
+  if (!removedGuild && !removedAnnouncement) return false;
   log(`[clip] 서버 이탈로 설정 정리 — 길드 ${id}`);
   if (typeof store.flush === "function") store.flush();
   return true;
@@ -110,6 +122,14 @@ export function createGuildTracker({ store, log = () => {} } = {}) {
       store && typeof store.guilds === "function"
         ? store.guilds().filter((row) => row && row.id && !known.has(String(row.id)))
         : [];
+    // `/봇 공지받기` 만 켜 둔 서버도 기록 대상으로 모은다.
+    const orphanAnns =
+      store && typeof store.announcements === "function" ? store.announcements() : [];
+    for (const ann of orphanAnns) {
+      const id = String((ann && ann.guildId) || "");
+      if (!id || known.has(id) || orphanRows.some((row) => String(row.id) === id)) continue;
+      orphanRows.push({ id, guildName: (ann && ann.guildName) || "" });
+    }
     const orphans = pruneOrphanGuilds({ store, guilds: cache, log });
     const orphanSet = new Set(orphans.map(String));
     for (const row of orphanRows) {
@@ -253,6 +273,20 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
         }
         return;
       }
+    // [📋 타임라인 복사] 버튼 → 방종 요약 타임라인 코드 블록(ephemeral)
+      if (interaction.customId.startsWith(`${TIMELINE_BUTTON_PREFIX}:`)) {
+        try {
+          await handleTimelineButton({ interaction, store, log });
+        } catch (error) {
+          log(`[discord] 타임라인을 만들지 못했어요 — ${describe(error)}`);
+          if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+            await interaction
+              .reply({ content: "타임라인을 만들지 못했어요. 잠시 뒤 다시 눌러 주세요.", ephemeral: true })
+              .catch(() => {});
+          }
+        }
+        return;
+      }
       if (interaction.customId === REPORT_BUTTON_ID) {
         try {
           await interaction.showModal(dashboardReportModal());
@@ -342,7 +376,7 @@ export function startDiscordBot({ store, collector, config, log = () => {}, stat
       }
       return;
     }
-    if (interaction.commandName !== "하이라이트") return;
+    if (interaction.commandName !== "하이라이트" && interaction.commandName !== "봇") return;
     try {
       await handleCommand({ interaction, store, collector, log });
     } catch (error) {

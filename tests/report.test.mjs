@@ -91,7 +91,7 @@ const config = {
 test("제보 명령어 정의 — 내용(필수)과 유형(선택)", async () => {
   const { commandDefinitions } = await import("../src/commands.js");
   const commands = commandDefinitions();
-  assert.equal(commands.length, 3);
+  assert.equal(commands.length, 4);
   const report = commands.find((command) => command.name === "제보");
   assert.ok(report);
   assert.equal(report.options[0].name, "내용");

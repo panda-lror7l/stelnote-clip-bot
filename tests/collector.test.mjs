@@ -144,6 +144,7 @@ function realtimeHarness({
   fire = {},
   config = {},
   wants = true,
+  levels = null,
   openAt = Date.parse("2026-12-14T20:50:00+09:00"),
   startAt = Date.parse("2026-12-14T21:05:00+09:00"),
 } = {}) {
@@ -158,6 +159,7 @@ function realtimeHarness({
     openChatImpl: chat.impl,
     now: () => clock,
     wantsRealtime: () => wants,
+    realtimeLevels: levels ? () => levels : null,
     onRealtime: (event) => alerts.push(event),
   });
   const quiet = (windows = 1) => {
@@ -274,14 +276,14 @@ test("방송 시작 10분 워밍업 — 48초·9분58초 폭증은 알림도 클
   assert.equal(h.store.getSession(sessionId).peaks.length, 0);
   assert.equal(h.store.stats().realtime, 0);
 
-  // 10분(600초)을 넘긴 뒤 폭증은 잡는다.
-  h.quiet(2);
+  // 10분(600초)을 넘기고 평소 기준선을 6칸(60초) 채운 다음 폭증은 잡는다.
+  h.quiet(6);
   const peak = h.burst(40);
   assert.ok(peak, "10분이 지나면 클립 후보로 잡는다");
   assert.equal(h.alerts.length, 1, "10분이 지나면 실시간 알림도 보낸다");
   const session = h.store.getSession(sessionId);
   assert.equal(session.peaks.length, 1);
-  assert.equal(session.peaks[0].offsetSec, 628, "저장된 피크는 방송 시작 후 628초 지점");
+  assert.equal(session.peaks[0].offsetSec, 668, "저장된 피크는 방송 시작 후 668초 지점");
   assert.ok(session.peaks[0].offsetSec >= 600);
 });
 
@@ -395,4 +397,84 @@ test("ㅋㅋ·? 없이 채팅창이 아주 활발해도 알린다 — '활발' �
   const payload = buildRealtimePayload(tabi, active[0]);
   assert.match(payload.embeds[0].description, /지금 채팅창이 아주 활발해요/);
   assert.equal(payload.embeds[0].description.includes("ㅋㅋ"), false, "ㅋㅋ 0%는 찍지 않는다");
+});
+
+test("민감도별 기준 — 민감 서버는 1.6배·분당 20건에 울고 보통·조용은 조용하다", async () => {
+  const run = async (levels) => {
+    const h = realtimeHarness({ levels });
+    await h.collector.tick();
+    // 평소 분당 12건(10초에 2건)을 3분간.
+    for (let i = 0; i < 18; i += 1) h.step(() => h.say("ㅇㅇ", 2));
+    // 마지막 칸에 12건 → 최근 1분 22건(평소의 1.8배). 보통(2.2배·30건)에는 못 미친다.
+    h.step(() => h.say("ㅇㅇ", 12));
+    return h;
+  };
+  const sensitive = await run(["sensitive"]);
+  assert.equal(sensitive.alerts.length, 1);
+  assert.equal(sensitive.alerts[0].sensitivity, "sensitive");
+  assert.equal(sensitive.alerts[0].summary.perMin, 22);
+  assert.equal(sensitive.alerts[0].summary.ratio, 1.8);
+
+  const normal = await run(["normal"]);
+  assert.equal(normal.alerts.length, 0, "보통 기준에는 못 미친다");
+  const quiet = await run(["quiet"]);
+  assert.equal(quiet.alerts.length, 0, "조용 기준에는 한참 못 미친다");
+});
+
+test("조용(레전드만) — 3.5배·분당 50건을 넘어야 울린다", async () => {
+  const burst = async (levels) => {
+    const h = realtimeHarness({ levels, fire: { cooldownMs: 0 } });
+    await h.collector.tick();
+    for (let i = 0; i < 18; i += 1) h.step(() => h.say("ㅇㅇ", 2));
+    // 10초에 26건 → 최근 1분 36건(평소의 3.0배) — 조용 기준(50건·3.5배)에는 못 미친다.
+    h.step(() => h.say("ㅇㅇ", 26));
+    return h;
+  };
+  const below = await burst(["quiet"]);
+  assert.equal(below.alerts.length, 0, "3.0배·36건은 조용 기준 미달");
+
+  const h = realtimeHarness({ levels: ["quiet"], fire: { cooldownMs: 0 } });
+  await h.collector.tick();
+  for (let i = 0; i < 18; i += 1) h.step(() => h.say("ㅇㅇ", 2));
+  // 10초에 40건 → 최근 1분 50건(평소의 4.2배) — 조용 기준을 넘는다.
+  h.step(() => h.say("ㅇㅇ", 40));
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].sensitivity, "quiet");
+  assert.equal(h.alerts[0].summary.trigger, "spike");
+});
+
+test("인기 단어 — 최근 채팅에서 불용어를 뺀 상위 3개를 알림과 피크에 싣는다", async () => {
+  const h = realtimeHarness({ levels: ["normal"], fire: { cooldownMs: 1000 } });
+  await h.collector.tick();
+  for (let i = 0; i < 12; i += 1) h.step(() => h.say("ㅇㅇ", 2));
+  const peak = h.step(() => {
+    h.say("레전드", 6);
+    h.say("미쳤다", 4);
+    h.say("노래를", 3);
+    h.say("진짜", 5);
+    h.say("ㅋㅋㅋ", 8);
+    h.say("?", 4);
+  });
+  assert.ok(peak, "폭증 피크를 잡는다");
+  assert.equal(h.alerts.length, 1);
+  assert.deepEqual(h.alerts[0].summary.keywords, ["레전드", "미쳤다", "노래"]);
+
+  const session = h.store.recent({ limit: 1 })[0];
+  assert.deepEqual(session.peaks[0].keywords, ["레전드", "미쳤다", "노래"]);
+
+  const payload = buildRealtimePayload(tabi, h.alerts[0]);
+  assert.match(payload.embeds[0].description, /💬 주요 반응 · 레전드 · 미쳤다 · 노래/);
+});
+
+test("방송 전체 화력 흐름을 1분 칸으로 기록해 방종 요약에 스파크라인으로 넣는다", async () => {
+  const h = realtimeHarness({ wants: false });
+  await h.collector.tick();
+  for (let i = 0; i < 12; i += 1) h.step(() => h.say("ㅇㅇ", i < 6 ? 1 : 4));
+  const session = h.store.recent({ limit: 1 })[0];
+  assert.ok(Array.isArray(session.flow) && session.flow.length > 0, "flow 가 쌓인다");
+  assert.ok(session.flow.some((n) => n > 0));
+
+  const payload = buildSessionPayload(tabi, { ...session, videoNo: 16540256 });
+  assert.match(payload.embeds[0].description, /📈 채팅 흐름/);
+  assert.match(payload.embeds[0].description, /[▁▂▃▄▅▆▇█]{2,}/);
 });

@@ -11,6 +11,9 @@
 //   · 방송 시작 후 warmupMs(기본 10분)가 지나기 전에 찍힌 칸은 후보로 남기지 않는다.
 //     오프닝 인사·대기방 채팅으로 터진 구간은 방송의 하이라이트가 아니라서다.
 //     (그 구간도 평소값을 쌓기 위해 기록에는 넣는다.)
+//   · 그 칸에 함께 들어온 keywords(최근 채팅에서 뽑은 인기 단어 최대 3개)는 피크에 그대로 싣는다.
+
+import { cleanKeywords } from "./keywords.js";
 
 export const FIRE_DEFAULTS = {
   windowSec: 10,
@@ -129,6 +132,7 @@ export function createSpikeDetector(options = {}) {
       laughShare: Number(laughShare.toFixed(2)),
       questionShare: Number(questionShare.toFixed(2)),
       score: count + donations * cfg.donationBonus,
+      keywords: cleanKeywords(bucket && bucket.keywords),
     };
     peak.reason = reasonOf(peak);
     peaks.push(peak);

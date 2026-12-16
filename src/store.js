@@ -1,7 +1,7 @@
 // 디스크 JSON 저장소 — 재시작해도 설정·세션·피크가 남는다.
 //
-//   {DATA_DIR}/settings.json   길드별 구독 설정, 멤버별 마지막 방송, 누적 카운터
-//   {DATA_DIR}/sessions.json   방송 세션과 피크(방송당 최대 5개), 다시보기 연결 결과
+//   {DATA_DIR}/settings.json   길드별 구독 설정 · 봇 공지 수신 설정, 멤버별 마지막 방송, 누적 카운터
+//   {DATA_DIR}/sessions.json   방송 세션과 피크(방송당 최대 5개), 화력 흐름(1분 칸), 다시보기 연결 결과
 //   {DATA_DIR}/events.json     서버 변동 기록 — 알림 설정·해제·참여·추방 (최근 100건)
 //
 // 쓰기는 2초 모아서 한 번에 하고, 임시 파일에 쓴 뒤 이름을 바꿔 반쯤 쓰인 파일이 남지 않게 한다.
@@ -10,11 +10,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeMode } from "./modes.js";
+import { normalizeSensitivity, SENSITIVITY_DEFAULT } from "./sensitivity.js";
+import { normalizeMentionType, cleanId, MENTION_DEFAULT } from "./mentions.js";
+import { normalizeQuietHours, QUIET_OFF } from "./quiet.js";
 
 export const STORE_VERSION = 1;
 export const MAX_SESSIONS = 400;
 export const MAX_PEAKS = 5;
 export const MAX_EVENTS = 100;
+/** 1분 칸 화력 흐름을 세션당 최대 이만큼 남긴다(12시간). 그 뒤는 마지막 칸에 합칩니다. */
+export const MAX_FLOW_BUCKETS = 720;
+export const FLOW_STEP_SEC = 60;
 
 const SETTINGS_FILE = "settings.json";
 const SESSIONS_FILE = "sessions.json";
@@ -42,6 +48,8 @@ function emptySettings() {
   return {
     version: STORE_VERSION,
     guilds: {},
+    // `/봇 공지받기` — 하이라이트 구독과 별개로 공지 수신만 정한 서버도 담는다.
+    announcements: {},
     members: {},
     counters: { sessions: 0, peaks: 0, posts: 0, digests: 0, realtime: 0 },
     savedAt: 0,
@@ -85,12 +93,51 @@ function normalizeGuild(raw) {
   if (!channelId) return null;
   const members = raw.members === "all" ? "all" : (Array.isArray(raw.members) ? raw.members.map(String) : "all");
   const mode = normalizeMode(raw.mode);
+  const sensitivity = normalizeSensitivity(raw.sensitivity);
+  const mention = normalizeMentionType(raw.mention);
+  const mentionRoleId = mention === "role" ? cleanId(raw.mentionRoleId) : "";
+  const mentionOwnerId = mention === "owner" ? cleanId(raw.mentionOwnerId) : "";
+  const quiet = normalizeQuietHours(raw.quietStart, raw.quietEnd);
   return {
     channelId,
     guildName: cleanText(raw.guildName, 80),
     members,
     mode,
+    sensitivity,
+    // 멘션 종류를 '원하는 역할'로 골랐는데 역할 id 가 없으면 멘션 없음으로 내린다.
+    mention: mention === "role" && !mentionRoleId ? MENTION_DEFAULT : mention,
+    mentionRoleId,
+    mentionOwnerId,
+    quietStart: quiet ? quiet.start : QUIET_OFF,
+    quietEnd: quiet ? quiet.end : QUIET_OFF,
     digestDate: String(raw.digestDate || ""),
+    updatedAt: Number(raw.updatedAt) || 0,
+  };
+}
+
+/**
+ * `/봇 공지받기` 설정 한 건을 다듬는다.
+ *  · 받기(enabled:true)는 채널 id 가 꼭 있어야 한다.
+ *  · 받지 않기(enabled:false)는 채널이 비어도 된다(예전 채널은 있으면 남긴다).
+ */
+export function normalizeAnnouncement(raw, guildId = "") {
+  if (!raw || typeof raw !== "object") return null;
+  const id = cleanId(raw.guildId || guildId);
+  if (!id) return null;
+  const enabled = raw.enabled !== false;
+  const channelId = cleanId(raw.channelId);
+  if (enabled && !channelId) return null;
+  const mention = normalizeMentionType(raw.mention);
+  const mentionRoleId = mention === "role" ? cleanId(raw.mentionRoleId) : "";
+  const mentionOwnerId = mention === "owner" ? cleanId(raw.mentionOwnerId) : "";
+  return {
+    guildId: id,
+    guildName: cleanText(raw.guildName, 80),
+    channelId,
+    enabled,
+    mention: mention === "role" && !mentionRoleId ? MENTION_DEFAULT : mention,
+    mentionRoleId,
+    mentionOwnerId,
     updatedAt: Number(raw.updatedAt) || 0,
   };
 }
@@ -113,6 +160,8 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
 
   const settings = { ...emptySettings(), ...readJson(settingsPath, emptySettings()) };
   settings.guilds = settings.guilds && typeof settings.guilds === "object" ? settings.guilds : {};
+  settings.announcements =
+    settings.announcements && typeof settings.announcements === "object" ? settings.announcements : {};
   settings.members = settings.members && typeof settings.members === "object" ? settings.members : {};
   settings.counters = { ...emptySettings().counters, ...(settings.counters || {}) };
 
@@ -257,6 +306,55 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     touchSettings();
   }
 
+  /** 서버 하나의 `/봇 공지받기` 설정. 없으면 null. */
+  function announcement(guildId) {
+    const id = cleanId(guildId);
+    if (!id) return null;
+    return normalizeAnnouncement(settings.announcements[id], id);
+  }
+
+  /** `/봇 공지받기` 설정이 있는 서버 전부. */
+  function announcements() {
+    return Object.entries(settings.announcements)
+      .map(([id, raw]) => normalizeAnnouncement(raw, id))
+      .filter(Boolean);
+  }
+
+  /**
+   * `/봇 공지받기` 설정을 저장한다. 안 넘긴 값은 이전 값을 지킨다.
+   * @returns {object|null} 저장한 기록(받기는 채널 id 가 없으면 null)
+   */
+  function setAnnouncement(guildId, input = {}) {
+    const id = cleanId(guildId);
+    if (!id) return null;
+    const prev = normalizeAnnouncement(settings.announcements[id], id) || {};
+    const enabled = input.enabled === undefined ? prev.enabled !== false : input.enabled !== false;
+    const merged = {
+      guildId: id,
+      guildName: input.guildName || prev.guildName || "",
+      channelId: input.channelId !== undefined ? input.channelId : prev.channelId || "",
+      enabled,
+      mention: input.mention !== undefined ? input.mention : prev.mention,
+      mentionRoleId: input.mentionRoleId !== undefined ? input.mentionRoleId : prev.mentionRoleId || "",
+      mentionOwnerId: input.mentionOwnerId !== undefined ? input.mentionOwnerId : prev.mentionOwnerId || "",
+      updatedAt: now(),
+    };
+    const next = normalizeAnnouncement(merged, id);
+    if (!next) return null;
+    settings.announcements[id] = next;
+    touchSettings();
+    return next;
+  }
+
+  /** 서버가 봇을 내보내면 공지 수신 설정도 지운다. */
+  function removeAnnouncement(guildId) {
+    const id = cleanId(guildId);
+    if (!id || !settings.announcements[id]) return false;
+    delete settings.announcements[id];
+    touchSettings();
+    return true;
+  }
+
   function memberState(memberId) {
     return settings.members[String(memberId)] || null;
   }
@@ -294,7 +392,10 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       lastTryAt: 0,
       notified: {},
       digest: {},
-      realtime: { lastAt: 0, count: 0 },
+      realtime: { lastAt: 0, count: 0, byLevel: {} },
+      // 방송 전체의 1분 칸 채팅 수 — 방종 요약의 스파크라인에 쓴다.
+      flow: [],
+      flowStepSec: FLOW_STEP_SEC,
       createdAt: now(),
     };
     sessions.unshift(session);
@@ -333,6 +434,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       laughShare: Number(peak.laughShare) || 0,
       questionShare: Number(peak.questionShare) || 0,
       score: Number(peak.score) || Number(peak.count) || 0,
+      keywords: Array.isArray(peak.keywords) ? peak.keywords.map(String).slice(0, 3) : [],
     };
     session.peaks.push(row);
     session.peaks.sort((a, b) => b.score - a.score || b.ratio - a.ratio);
@@ -416,16 +518,40 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     touchSessions();
   }
 
-  /** 생방 중 실시간 알림을 보낸 시각을 적는다(같은 방송 쿨타임 기준). */
-  function markRealtime(sessionId, at) {
+  /** 생방 중 실시간 알림을 보낸 시각을 적는다(같은 방송 쿨타임 기준 · 민감도별로 따로). */
+  function markRealtime(sessionId, at, level = "normal") {
     const session = getSession(sessionId);
     if (!session) return null;
     const before = session.realtime || {};
-    session.realtime = { lastAt: Number(at) || now(), count: (Number(before.count) || 0) + 1 };
+    const byLevel = { ...(before.byLevel || {}) };
+    byLevel[String(level)] = Number(at) || now();
+    session.realtime = {
+      lastAt: Number(at) || now(),
+      count: (Number(before.count) || 0) + 1,
+      byLevel,
+    };
     settings.counters.realtime = (Number(settings.counters.realtime) || 0) + 1;
     touchSessions();
     touchSettings();
     return session;
+  }
+
+  /**
+   * 방송 중 한 칸(10초)의 채팅 수를 1분 칸 흐름에 더한다 — 방종 요약 스파크라인용.
+   * 세션이 12시간(720칸)을 넘으면 마지막 칸에 합칩니다.
+   */
+  function recordFlow(sessionId, offsetSec, count) {
+    const session = getSession(sessionId);
+    if (!session) return null;
+    if (!Array.isArray(session.flow)) session.flow = [];
+    if (!session.flowStepSec) session.flowStepSec = FLOW_STEP_SEC;
+    const off = Math.max(0, Math.floor(Number(offsetSec) || 0));
+    const step = Math.max(1, Number(session.flowStepSec) || FLOW_STEP_SEC);
+    const idx = Math.min(MAX_FLOW_BUCKETS - 1, Math.floor(off / step));
+    while (session.flow.length <= idx) session.flow.push(0);
+    session.flow[idx] = (Number(session.flow[idx]) || 0) + Math.max(0, Math.floor(Number(count) || 0));
+    touchSessions();
+    return session.flow;
   }
 
   /** 최근 세션(최신순). */
@@ -467,6 +593,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       withVideo,
       peaks: Number(settings.counters.peaks) || 0,
       guilds: Object.keys(settings.guilds).length,
+      announcements: Object.keys(settings.announcements).length,
       digests: Number(settings.counters.digests) || 0,
       realtime: Number(settings.counters.realtime) || 0,
     };
@@ -480,6 +607,10 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     setGuild,
     removeGuild,
     setDigestDate,
+    announcement,
+    announcements,
+    setAnnouncement,
+    removeAnnouncement,
     memberState,
     setMemberState,
     startSession,
@@ -494,6 +625,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     markNotified,
     markDigested,
     markRealtime,
+    recordFlow,
     recent,
     digestTargets,
     bumpCounter,

@@ -10,6 +10,8 @@ import { openChat } from "./chat.js";
 import { createSpikeDetector, isLaugh, isQuestion, FIRE_DEFAULTS } from "./fire.js";
 import { buildLiveStats, liveRow, windowSummary, MAX_WINDOWS } from "./livestats.js";
 import { checkRealtime, REALTIME_DEFAULTS, REALTIME_TRIGGER_LABELS } from "./realtime.js";
+import { normalizeSensitivity, sensitivityConfig, SENSITIVITY_DEFAULT } from "./sensitivity.js";
+import { extractKeywords, cleanKeywords, pruneTexts, KEYWORD_WINDOW_MS } from "./keywords.js";
 
 export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
@@ -33,6 +35,10 @@ export function createCollector({
   openChatImpl = openChat,
   now = Date.now,
   wantsRealtime = () => false,
+  // 서버별 민감도까지 듣고 싶을 때 —
+  //   (memberId, at) => ["normal", "sensitive", ...] (구독 서버들의 민감도 목록)
+  // 없으면 예전처럼 wantsRealtime(memberId) 가 참이면 보통(normal) 하나로 본다.
+  realtimeLevels = null,
   onRealtime = null,
 } = {}) {
   const members = Array.isArray(config.members) ? config.members : [];
@@ -52,6 +58,8 @@ export function createCollector({
       timer: null,
       detector: null,
       bucket: null,
+      // 최근 20초 안의 채팅 원문을 인기 단어를 셀 때만 잠깐 들고 있는다(디스크에는 저장하지 않는다).
+      texts: [],
       stats: { windows: [], startedAt: 0 },
       retryAt: 0,
       connecting: false,
@@ -82,6 +90,7 @@ export function createCollector({
     }
     state.detector = null;
     state.bucket = null;
+    state.texts = [];
     state.stats = { windows: [], startedAt: 0 };
   }
 
@@ -117,7 +126,15 @@ export function createCollector({
       state.stats.windows.push({ at, ...bucket });
       if (state.stats.windows.length > MAX_WINDOWS) state.stats.windows.splice(0, state.stats.windows.length - MAX_WINDOWS);
     }
-    const peak = state.detector.push({ at, ...bucket, elapsedSec });
+    // 인기 단어 — 최근 20초 버퍼에서 불용어를 빼고 가장 많이 보인 낱말 최대 3개.
+    state.texts = pruneTexts(state.texts, at, { windowMs: KEYWORD_WINDOW_MS });
+    const keywords = extractKeywords(state.texts);
+    // 방종 요약 스파크라인용 — 방송 전체의 1분 칸 채팅 수.
+    if (openAt && typeof store.recordFlow === "function") {
+      const offsetSec = Math.max(0, Math.floor((at - openAt) / 1000));
+      store.recordFlow(state.session.id, offsetSec, bucket.count);
+    }
+    const peak = state.detector.push({ at, ...bucket, elapsedSec, keywords });
     let saved = null;
     if (peak) {
       // 감지기가 놓쳤더라도 저장 단계에서 한 번 더 막는다(방송 시작 10분 안쪽 구간은 후보가 아니다).
@@ -126,42 +143,75 @@ export function createCollector({
         log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - openAt) / 1000)}초`);
       }
     }
-    realtimeAlert(state, at);
+    realtimeAlert(state, at, keywords);
     return saved;
   }
 
-  /** 생방 중 지금 숫자가 기준을 넘으면 한 번 알린다(같은 방송은 쿨타임 동안 가만히). */
-  function realtimeAlert(state, at) {
-    if (!state.session || !state.stats) return null;
-    if (!wantsRealtime(state.member.id)) return null;
-    const summary = windowSummary(state.stats.windows, { now: at, windowSec });
-    const lastAt = Number((state.session.realtime && state.session.realtime.lastAt) || 0);
-    const hit = checkRealtime(summary, {
-      lastAt,
-      now: at,
-      config: realtimeOptions,
-      startedAt: Number(state.session.openAt) || Number(state.stats.startedAt) || 0,
-    });
-    if (!hit) return null;
+  /** 구독 서버들의 민감도 목록. */
+  function realtimeLevelsFor(memberId, at) {
+    if (typeof realtimeLevels === "function") {
+      const given = realtimeLevels(memberId, at);
+      const list = Array.isArray(given) ? given : given ? [given] : [];
+      return [...new Set(list.map(normalizeSensitivity))];
+    }
+    if (typeof wantsRealtime === "function" && wantsRealtime(memberId)) return [SENSITIVITY_DEFAULT];
+    return [];
+  }
 
-    store.markRealtime(state.session.id, at);
-    const event = { member: state.member, session: state.session, live: state.live, summary: hit, at };
-    const label = REALTIME_TRIGGER_LABELS[hit.trigger] || hit.trigger || "급등";
-    log(
-      `[clip] ⚡ 실시간 ${state.member.name} · ${label} · 평소의 ${hit.ratio}배 · 분당 ${hit.perMin}건` +
-        (hit.questionShare >= 0.2 ? ` · ? ${Math.round(hit.questionShare * 100)}%` : "")
-    );
-    if (typeof onRealtime === "function") {
-      try {
-        const result = onRealtime(event);
-        if (result && typeof result.catch === "function") {
-          result.catch((error) => log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`));
+  /** 생방 중 지금 숫자가 기준을 넘으면 한 번 알린다(같은 방송은 쿨타임 동안 가만히). */
+  function realtimeAlert(state, at, keywords = []) {
+    if (!state.session || !state.stats) return null;
+    const levels = realtimeLevelsFor(state.member.id, at);
+    if (!levels.length) return null;
+    const summary = windowSummary(state.stats.windows, { now: at, windowSec });
+    const before = state.session.realtime || {};
+    const lastBy = before.byLevel && typeof before.byLevel === "object" ? before.byLevel : {};
+    // 예전 모양({lastAt, count} 만 있는 세션)만 공용 lastAt 을 민감도별 쿨타임로 물려받는다.
+    const legacyLast = Object.keys(lastBy).length ? 0 : Number(before.lastAt || 0);
+    const startedAt = Number(state.session.openAt) || Number(state.stats.startedAt) || 0;
+
+    const hits = [];
+    for (const level of levels) {
+      const lastAt = Number(lastBy[level] || 0) || legacyLast;
+      const hit = checkRealtime(summary, {
+        lastAt,
+        now: at,
+        config: sensitivityConfig(realtimeOptions, level),
+        startedAt,
+      });
+      if (hit) hits.push({ level, hit });
+    }
+    if (!hits.length) return null;
+
+    const words = cleanKeywords(keywords);
+    for (const { level, hit } of hits) {
+      store.markRealtime(state.session.id, at, level);
+      const event = {
+        member: state.member,
+        session: state.session,
+        live: state.live,
+        summary: { ...hit, keywords: words },
+        at,
+        sensitivity: level,
+      };
+      const label = REALTIME_TRIGGER_LABELS[hit.trigger] || hit.trigger || "급등";
+      log(
+        `[clip] ⚡ 실시간 ${state.member.name} · ${label} · 평소의 ${hit.ratio}배 · 분당 ${hit.perMin}건` +
+          (hit.questionShare >= 0.2 ? ` · ? ${Math.round(hit.questionShare * 100)}%` : "") +
+          (level !== SENSITIVITY_DEFAULT ? ` · ${level}` : "")
+      );
+      if (typeof onRealtime === "function") {
+        try {
+          const result = onRealtime(event);
+          if (result && typeof result.catch === "function") {
+            result.catch((error) => log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`));
+          }
+        } catch (error) {
+          log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`);
         }
-      } catch (error) {
-        log(`[clip] 실시간 알림 전송 실패 — ${error && error.message ? error.message : error}`);
       }
     }
-    return hit;
+    return hits[0].hit;
   }
 
   function onMessages(state, messages) {
@@ -177,6 +227,11 @@ export function createCollector({
       }
       if (isLaugh(message.msg)) bucket.laugh += 1;
       if (isQuestion(message.msg)) bucket.question += 1;
+      const text = String(message.msg || "").trim();
+      if (text && Array.isArray(state.texts)) {
+        state.texts.push({ at: now(), text });
+        if (state.texts.length > 4000) state.texts.splice(0, state.texts.length - 4000);
+      }
     }
   }
 
@@ -199,6 +254,7 @@ export function createCollector({
       if (dropped) log(`[clip] ${state.member.name} 방송 시작 10분 안쪽 피크 ${dropped}개 정리`);
       state.detector = createSpikeDetector(fireOptions);
       state.bucket = emptyBucket();
+      state.texts = [];
       state.stats = { windows: [], startedAt: now() };
       state.lastError = "";
 

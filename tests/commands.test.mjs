@@ -4,12 +4,12 @@ import { commandDefinitions, parseMemberValue, memberSuggestions, describeSettin
 
 test("명령어 정의 — 디스코드가 받는 모양", () => {
   const commands = commandDefinitions();
-  assert.equal(commands.length, 3);
+  assert.equal(commands.length, 4);
   const command = commands.find((item) => item.name === "하이라이트");
   assert.equal(command.name, "하이라이트");
   assert.ok(command.description.length <= 100);
   const names = command.options.map((option) => option.name);
-  assert.deepEqual(names, ["설정", "보기", "상태", "끄기"]);
+  assert.deepEqual(names, ["설정", "보기", "상태", "내설정", "방해금지", "끄기"]);
   for (const sub of command.options) {
     assert.equal(sub.type, 1);
     assert.ok(sub.description.length > 0 && sub.description.length <= 100);

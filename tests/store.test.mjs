@@ -117,12 +117,12 @@ test("실시간 알림 시각을 세션에 적고, 모르는 알림 방식은 �
   const dir = tmpDir();
   const store = createStore({ dir, now: () => 2_000_000 });
   const session = store.startSession({ member, live: { liveId: "L1", openAt: 900_000 }, at: 900_000 });
-  assert.deepEqual(session.realtime, { lastAt: 0, count: 0 });
+  assert.deepEqual(session.realtime, { lastAt: 0, count: 0, byLevel: {} });
 
   store.markRealtime(session.id, 1_500_000);
   store.markRealtime(session.id, 1_800_000);
   const marked = store.getSession(session.id);
-  assert.deepEqual(marked.realtime, { lastAt: 1_800_000, count: 2 });
+  assert.deepEqual(marked.realtime, { lastAt: 1_800_000, count: 2, byLevel: { normal: 1_800_000 } });
   assert.equal(store.stats().realtime, 2);
 
   store.setGuild("5", { channelId: "55", members: "all", mode: "이상한값" });
@@ -132,7 +132,7 @@ test("실시간 알림 시각을 세션에 적고, 모르는 알림 방식은 �
 
   store.flush({ force: true });
   const again = createStore({ dir });
-  assert.deepEqual(again.getSession(session.id).realtime, { lastAt: 1_800_000, count: 2 });
+  assert.deepEqual(again.getSession(session.id).realtime, { lastAt: 1_800_000, count: 2, byLevel: { normal: 1_800_000 } });
 });
 
 test("addPeak 는 방송 시작 10분 안쪽 시점을 저장하지 않는다", () => {

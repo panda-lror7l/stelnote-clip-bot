@@ -51,6 +51,9 @@ function sessionView(session) {
       at: stamp(peak.offsetSec),
       reason: peak.reason,
       count: peak.count,
+      ratio: Number(peak.ratio) || 0,
+      perMin: Number(peak.perMin) || 0,
+      keywords: Array.isArray(peak.keywords) ? peak.keywords : [],
       url: session.videoNo ? videoUrl(session.videoNo, peak.offsetSec) : "",
     })),
   };

@@ -9,6 +9,12 @@ import { findMember, colorInt } from "./members.js";
 import { videoUrl } from "./chzzk.js";
 import { modeSendsRealtime, modeSendsSession } from "./modes.js";
 import { kstDate, kstDateTime, stamp, oneLine, humanDuration } from "./util.js";
+import { normalizeSensitivity } from "./sensitivity.js";
+import { mentionFor, applyMention, cleanId } from "./mentions.js";
+import { isQuietAt } from "./quiet.js";
+import { cleanKeywords } from "./keywords.js";
+import { sessionSparkline } from "./sparkline.js";
+import { timelineButtonRow } from "./timeline.js";
 
 const MAX_EMBEDS = 5;
 
@@ -24,21 +30,28 @@ export function buildHighlightEmbed(member, session, { top = 5 } = {}) {
   const lines = peaks.map(
     (peak, index) => `**${index + 1}.** [${stamp(peak.offsetSec)}](${videoUrl(session.videoNo, peak.offsetSec)}) · ${peak.reason}`
   );
+  // 방송 전체의 화력 흐름을 14칸 스파크라인으로 압축해 붙인다.
+  const spark = sessionSparkline(session);
+  const head = lines.join("\n") || "채팅이 크게 터진 구간을 찾지 못했어요.";
+  const description = spark ? `${head}\n\n📈 채팅 흐름\n\`${spark}\`` : head;
   return {
     author: { name: `${member.name} · 하이라이트` },
     title: oneLine(session.title || "제목 없는 방송", 240),
     url: videoUrl(session.videoNo, peaks.length ? peaks[0].offsetSec : 0),
     color: colorInt(member.color),
-    description: lines.join("\n") || "채팅이 크게 터진 구간을 찾지 못했어요.",
+    description,
     footer: {
       text: `비공식 팬 도구 · ${kstDateTime(session.openAt)} 방송 · 채팅 ${Number(session.chat || 0).toLocaleString("ko-KR")}건`,
     },
   };
 }
 
-/** 방송 한 건 -> 알림 본문. */
+/** 방송 한 건 -> 알림 본문. 아래 [📋 타임라인 복사] 버튼을 함께 붙인다. */
 export function buildSessionPayload(member, session, options = {}) {
-  return { embeds: [buildHighlightEmbed(member, session, options)], allowed_mentions: { parse: [] } };
+  const payload = { embeds: [buildHighlightEmbed(member, session, options)], allowed_mentions: { parse: [] } };
+  const row = timelineButtonRow(session && session.id);
+  if (row) payload.components = [row];
+  return payload;
 }
 
 /** 실시간 알림 첫 줄 — 어떤 이유로 울렸는지에 따라 달라진다. */
@@ -66,6 +79,9 @@ export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.n
   if (questionShare >= 0.2) bits.push(`? 반응 ${Math.round(questionShare * 100)}%`);
   if (donations) bits.push(`후원 ${donations}건`);
   if (bits.length) lines.push(`· ${bits.join(" · ")}`);
+  // 최근 20초 버퍼에서 뽑은 인기 단어 최대 3개.
+  const keywords = cleanKeywords(summary.keywords);
+  if (keywords.length) lines.push(`💬 주요 반응 · ${keywords.join(" · ")}`);
   if (elapsedSec) lines.push(`· 방송 시작 후 ${humanDuration(elapsedSec)}`);
 
   return {
@@ -122,6 +138,22 @@ export async function resolveChannel(client, channelId) {
   }
 }
 
+/** 서버장 id — 설정에 저장해 둔 값, 없으면 클라이언트 캐시에서. */
+export function ownerIdOf(client, guild) {
+  const stored = cleanId(guild && guild.mentionOwnerId);
+  if (stored) return stored;
+  const id = String((guild && (guild.id || guild.guildId)) || "");
+  const cache = client && client.guilds && client.guilds.cache;
+  const found = cache && typeof cache.get === "function" ? cache.get(id) : null;
+  return found && found.ownerId ? cleanId(found.ownerId) : "";
+}
+
+/** 서버 설정에 맞는 멘션을 본문에 붙인다(없으면 멘션 없음). */
+export function payloadWithMention(payload, guild, { client = null, channel = null } = {}) {
+  const ownerId = (channel && channel.guild && channel.guild.ownerId) || ownerIdOf(client, guild);
+  return applyMention(payload, mentionFor(guild, { ownerId }));
+}
+
 /**
  * 방송 하나를 구독한 서버들에 보낸다.
  * @returns {Promise<number>} 보낸 채널 수
@@ -131,7 +163,7 @@ export async function notifySession({ client, store, session, top = 5, log = () 
   const member = findMember(session.memberId);
   if (!member) return 0;
 
-  const payload = buildSessionPayload(member, session, { top });
+  const base = buildSessionPayload(member, session, { top });
   let sent = 0;
   for (const guild of store.guilds()) {
     if (!modeSendsSession(guild.mode)) continue;
@@ -142,6 +174,8 @@ export async function notifySession({ client, store, session, top = 5, log = () 
       log(`[clip] ${guild.id} 채널(${guild.channelId})을 찾지 못했어요`);
       continue;
     }
+    // 방종 요약은 방해금지 시간대에도 정상 발송한다(멘션만 서버 설정을 따른다).
+    const payload = payloadWithMention(base, guild, { client, channel });
     try {
       await channel.send(payload);
       store.markNotified(session.id, guild.id);
@@ -160,16 +194,23 @@ export async function notifySession({ client, store, session, top = 5, log = () 
 export async function notifyRealtime({ client, store, event, log = () => {} }) {
   if (!client || !event || !event.member) return 0;
   const member = findMember(event.member.id) || event.member;
-  const payload = buildRealtimePayload(member, event);
+  const base = buildRealtimePayload(member, event);
+  const now = Number(event.at) || Date.now();
+  // 이벤트가 어느 민감도에서 울렸는지 알면 그 민감도의 서버에만 보낸다.
+  const wanted = event.sensitivity ? normalizeSensitivity(event.sensitivity) : "";
   let sent = 0;
   for (const guild of store.guilds()) {
     if (!modeSendsRealtime(guild.mode)) continue;
     if (!guildWantsMember(guild, member.id)) continue;
+    if (wanted && normalizeSensitivity(guild.sensitivity) !== wanted) continue;
+    // 야간 방해금지 시간대에는 이 서버로 가는 실시간 알림을 조용히 건너뛴다(방종 요약은 정상).
+    if (isQuietAt(guild, now)) continue;
     const channel = await resolveChannel(client, guild.channelId);
     if (!channel) {
       log(`[clip] ${guild.id} 채널(${guild.channelId})을 찾지 못했어요`);
       continue;
     }
+    const payload = payloadWithMention(base, guild, { client, channel });
     try {
       await channel.send(payload);
       sent += 1;
