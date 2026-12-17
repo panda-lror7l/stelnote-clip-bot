@@ -19,6 +19,8 @@ import { recordEvent, actorNameOf, guildNameOf } from "./events.js";
 import { SENSITIVITY_CHOICES, SENSITIVITY_DEFAULT, normalizeSensitivity, sensitivityLabel } from "./sensitivity.js";
 import { MENTION_CHOICES, MENTION_DEFAULT, normalizeMentionType, describeMention, cleanId } from "./mentions.js";
 import { describeQuiet, normalizeQuietHours, QUIET_OFF } from "./quiet.js";
+import { bestPeak } from "./peaks.js";
+import { packLinkRows } from "./vodlink.js";
 
 // `/하이라이트 보기` 가 훑을 최근 세션 수. 저장된 방송이 이보다 많아도 하이라이트가 있는
 // 방송은 사실상 여기 안에 들어온다(한 번에 500개를 넘게 쌓이지 않는다).
@@ -48,7 +50,7 @@ function roleNameText(value) {
     .slice(0, 100);
 }
 
-export { MODE_CHOICES, MODE_LABEL, SENSITIVITY_CHOICES, MENTION_CHOICES };
+export { MODE_CHOICES, MODE_LABEL, SENSITIVITY_CHOICES, MENTION_CHOICES, bestPeak };
 
 export function commandDefinitions() {
   return [
@@ -409,27 +411,6 @@ export function normalizeSort(value) {
   return value === "fire" ? "fire" : "latest";
 }
 
-/** 세션에서 가장 센 피크(배수 → 분당 채팅 → 점수). */
-export function bestPeak(session) {
-  const peaks = (session && Array.isArray(session.peaks) ? session.peaks : []).filter(Boolean);
-  if (!peaks.length) return null;
-  let best = peaks[0];
-  for (const peak of peaks.slice(1)) {
-    const r = Number(peak.ratio) || 0;
-    const br = Number(best.ratio) || 0;
-    if (r > br) {
-      best = peak;
-      continue;
-    }
-    if (r === br) {
-      const m = Number(peak.perMin) || 0;
-      const bm = Number(best.perMin) || 0;
-      if (m > bm || (m === bm && (Number(peak.score) || 0) > (Number(best.score) || 0))) best = peak;
-    }
-  }
-  return best;
-}
-
 /** 화력순 정렬 — 세션 내 최고 화력 배수·분당 채팅 내림차순. */
 export function sortByFire(sessions) {
   return (sessions || []).filter(Boolean).slice().sort((a, b) => {
@@ -443,27 +424,49 @@ export function sortByFire(sessions) {
   });
 }
 
+/**
+ * `/하이라이트 보기` 가 보여 줄 방송 목록 — 하이라이트가 있는 방송만, 정렬해서, limit 개까지.
+ * @returns {Array<{session:object, peak:object, member:object|null}>}
+ */
+export function pickHighlights(sessions, { memberId = "", limit = 10, sort = "latest" } = {}) {
+  const rows = (sessions || []).filter(hasHighlight);
+  const order = normalizeSort(sort);
+  const ordered = order === "fire" ? sortByFire(rows) : rows;
+  const count = Math.max(1, Number(limit) || 10);
+  return ordered.slice(0, count).map((session) => {
+    const peak = (order === "fire" ? bestPeak(session) : session.peaks[0]) || session.peaks[0];
+    return { session, peak, member: findMember(session.memberId) };
+  });
+}
+
+/** 목록에 보인 방송마다 그 시점으로 가는 링크 버튼 한 줄씩(줄당 5개까지). */
+export function highlightButtonRows(entries) {
+  return packLinkRows(
+    (entries || []).map((entry) => {
+      const session = entry && entry.session;
+      const peak = entry && entry.peak;
+      const name = (entry && entry.member && entry.member.name) || (session && session.memberName) || "방송";
+      return {
+        url: session && session.videoNo ? videoUrl(session.videoNo, peak ? peak.offsetSec : 0) : "",
+        label: `🎬 ${name} ${stamp(peak ? peak.offsetSec : 0)}`,
+      };
+    })
+  );
+}
+
 /** 최근 하이라이트 목록 문구(기본 10개, limit 으로 조절). */
 export function describeRecent(sessions, { memberId = "", limit = 10, sort = "latest" } = {}) {
-  // 자르기 전에 하이라이트가 있는 방송만 남긴다 — 진행 중이라 videoNo 가 없는 방송이
-  // 앞을 차지해도 뒤에 있는 하이라이트가 목록에서 밀려나지 않게.
-  const rows = (sessions || []).filter(hasHighlight);
-  if (!rows.length) {
+  const picked = pickHighlights(sessions, { memberId, limit, sort });
+  if (!picked.length) {
     return memberId
       ? `${findMember(memberId)?.name || "그 멤버"}의 하이라이트가 아직 없어요.`
       : "아직 저장된 하이라이트가 없어요. 방송이 끝나고 다시보기가 올라오면 채워져요.";
   }
-  const order = normalizeSort(sort);
-  const ordered = order === "fire" ? sortByFire(rows) : rows;
-  const count = Math.max(1, Number(limit) || 10);
-  return ordered
-    .slice(0, count)
-    .map((s) => {
-      const peak = (order === "fire" ? bestPeak(s) : s.peaks[0]) || s.peaks[0];
-      const member = findMember(s.memberId);
-      return `**${member ? member.name : s.memberName}** · ${oneLine(s.title || "방송", 60)} · [${stamp(
+  return picked
+    .map(({ session, peak, member }) => {
+      return `**${member ? member.name : session.memberName}** · ${oneLine(session.title || "방송", 60)} · [${stamp(
         peak.offsetSec
-      )}](${videoUrl(s.videoNo, peak.offsetSec)}) · ${peak.reason}`;
+      )}](${videoUrl(session.videoNo, peak.offsetSec)}) · ${peak.reason}`;
     })
     .join("\n");
 }
@@ -659,10 +662,12 @@ export async function handleCommand({ interaction, store, collector, log = () =>
     const one = Array.isArray(memberId) ? memberId[0] : "";
     // 넉넉히 가져와서 하이라이트가 있는 방송만 골라 limit 개까지만 보여 준다.
     const sessions = store.recent({ memberId: one, limit: HIGHLIGHT_SCAN });
-    return interaction.reply({
-      content: describeRecent(sessions, { memberId: one, limit, sort }),
-      ephemeral: true,
-    });
+    const picked = pickHighlights(sessions, { memberId: one, limit, sort });
+    const reply = { content: describeRecent(sessions, { memberId: one, limit, sort }), ephemeral: true };
+    // 방송마다 그 시점으로 바로 가는 [🎬 …] 링크 버튼(한 줄 5개, 최대 5줄).
+    const rows = highlightButtonRows(picked);
+    if (rows.length) reply.components = rows;
+    return interaction.reply(reply);
   }
 
   if (sub === "상태") {

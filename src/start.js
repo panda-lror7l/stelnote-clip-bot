@@ -13,6 +13,7 @@ import { createCollector } from "./collector.js";
 import { createHttpServer } from "./http.js";
 import { runBackfill } from "./backfill.js";
 import { notifySession, runDigestForGuild, notifyRealtime, guildWantsMember } from "./notify.js";
+import { linkSessionMessages, linkFinished } from "./vodlink.js";
 import { modeSendsDigest, modeSendsRealtime } from "./modes.js";
 import { startDiscordBot } from "./discord.js";
 import { kstDate, kstHour } from "./util.js";
@@ -83,6 +84,34 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
   collector.start();
 
   let backfilling = false;
+  let linking = false;
+
+  /**
+   * 다시보기가 붙은 방송의 알림 메시지에 [🎬 시점 바로 열기] 버튼을 단다.
+   * 실패한 메시지는 표시를 남기지 않아 다음 차례(5분 뒤)에 한 번 더 시도한다.
+   */
+  async function linkTick() {
+    if (!client || linking) return;
+    linking = true;
+    try {
+      const pending = typeof store.vodLinkPending === "function" ? store.vodLinkPending({ limit: 3 }) : [];
+      for (const session of pending) {
+        const result = await linkSessionMessages({ client, session, log });
+        if (result.patched) {
+          log(
+            `[clip] 🎬 다시보기 시점 버튼 ${session.memberName} · ${result.patched}개 새로` +
+              (result.failed ? ` · 실패 ${result.failed}` : "")
+          );
+        }
+        if (linkFinished(result)) store.markVodLinked(session.id);
+      }
+    } catch (error) {
+      log(`[clip] 다시보기 시점 버튼 중 오류 — ${error && error.message ? error.message : error}`);
+    } finally {
+      linking = false;
+    }
+  }
+
   async function backfillTick() {
     if (backfilling) return;
     backfilling = true;
@@ -97,6 +126,8 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
           }
         }
       }
+      // 방금 붙은 방송과, 지난번에 못 단 방송의 알림 메시지에 시점 버튼을 단다.
+      await linkTick();
     } catch (error) {
       log(`[clip] 다시보기 정리 중 오류 — ${error && error.message ? error.message : error}`);
     } finally {

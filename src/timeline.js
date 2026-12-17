@@ -15,23 +15,25 @@ export const TIMELINE_BUTTON_PREFIX = "clip_timeline";
 export const TIMELINE_BUTTON_LABEL = "📋 타임라인 복사";
 export const TIMELINE_MAX = 1800;
 
-/** 방종 요약 임베드 아래에 붙는 [📋 타임라인 복사] 버튼 한 줄. */
-export function timelineButtonRow(sessionId) {
+/** [📋 타임라인 복사] 버튼 하나(줄에 다른 버튼과 함께 넣을 때). */
+export function timelineButton(sessionId) {
   const raw = String(sessionId == null ? "" : sessionId).trim();
   if (!raw) return null;
   const customId = `${TIMELINE_BUTTON_PREFIX}:${raw}`;
   if (customId.length > 100) return null; // 디스코드 custom_id 는 100자까지
   return {
-    type: 1,
-    components: [
-      {
-        type: 2,
-        style: 2,
-        custom_id: customId,
-        label: TIMELINE_BUTTON_LABEL,
-      },
-    ],
+    type: 2,
+    style: 2,
+    custom_id: customId,
+    label: TIMELINE_BUTTON_LABEL,
   };
+}
+
+/** 방종 요약 임베드 아래에 붙는 [📋 타임라인 복사] 버튼 한 줄. */
+export function timelineButtonRow(sessionId) {
+  const button = timelineButton(sessionId);
+  if (!button) return null;
+  return { type: 1, components: [button] };
 }
 
 /** 버튼 custom_id -> 세션 id. 세션 id 안에 ':' 가 있으니 앞의 접두사만 떼어 낸다. */

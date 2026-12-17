@@ -18,6 +18,10 @@ export const STORE_VERSION = 1;
 export const MAX_SESSIONS = 400;
 export const MAX_PEAKS = 5;
 export const MAX_EVENTS = 100;
+/** 세션당 다시보기 버튼을 달 실시간 알림 메시지를 이만큼만 기억한다(쿨타임 5분 × 20 = 100분치). */
+export const MAX_REALTIME_MESSAGES = 20;
+/** 다시보기가 붙은 뒤 이 시간이 지난 세션은 버튼을 달러 돌아보지 않는다. */
+export const VOD_LINK_HOURS = 72;
 /** 1분 칸 화력 흐름을 세션당 최대 이만큼 남긴다(12시간). 그 뒤는 마지막 칸에 합칩니다. */
 export const MAX_FLOW_BUCKETS = 720;
 export const FLOW_STEP_SEC = 60;
@@ -397,6 +401,12 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       notified: {},
       digest: {},
       realtime: { lastAt: 0, count: 0, byLevel: {} },
+      // 생방 중 보낸 실시간 알림 메시지 자리 — 다시보기가 붙으면 [🎬 그 시점 바로 열기] 버튼을 단다.
+      realtimeMessages: [],
+      // 방종 요약 메시지 자리(길드 id -> { channelId, messageId, offsetSec }) — 마찬가지로 버튼을 단다.
+      summaryMessages: {},
+      // 다시보기 버튼을 다 달았으면 그 시각(0 이면 아직).
+      vodLinkedAt: 0,
       // 방송 전체의 1분 칸 채팅 수 — 방종 요약의 스파크라인에 쓴다.
       flow: [],
       flowStepSec: FLOW_STEP_SEC,
@@ -543,8 +553,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
   /**
    * 방송 중 한 칸(10초)의 채팅 수를 1분 칸 흐름에 더한다 — 방종 요약 스파크라인용.
    * 세션이 12시간(720칸)을 넘으면 마지막 칸에 합칩니다.
-   */
-  function recordFlow(sessionId, offsetSec, count) {
+   */  function recordFlow(sessionId, offsetSec, count) {
     const session = getSession(sessionId);
     if (!session) return null;
     if (!Array.isArray(session.flow)) session.flow = [];
@@ -556,6 +565,80 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     session.flow[idx] = (Number(session.flow[idx]) || 0) + Math.max(0, Math.floor(Number(count) || 0));
     touchSessions();
     return session.flow;
+  }
+
+  /**
+   * 생방 중 보낸 실시간 알림 메시지 자리를 적어 둔다 — 다시보기가 붙으면 그 초로 가는 버튼을 달기 위해.
+   * 같은 메시지를 두 번 적지 않고, 최근 MAX_REALTIME_MESSAGES개만 남긴다.
+   */
+  function addRealtimeMessage(sessionId, row = {}) {
+    const session = getSession(sessionId);
+    if (!session) return null;
+    const channelId = cleanId(row.channelId);
+    const messageId = cleanId(row.messageId);
+    if (!channelId || !messageId) return null;
+    if (!Array.isArray(session.realtimeMessages)) session.realtimeMessages = [];
+    if (session.realtimeMessages.some((m) => m && String(m.messageId) === messageId)) return session;
+    session.realtimeMessages.push({
+      channelId,
+      messageId,
+      guildId: cleanId(row.guildId),
+      offsetSec: Math.max(0, Math.floor(Number(row.offsetSec) || 0)),
+      at: Number(row.at) || now(),
+    });
+    if (session.realtimeMessages.length > MAX_REALTIME_MESSAGES) {
+      session.realtimeMessages.splice(0, session.realtimeMessages.length - MAX_REALTIME_MESSAGES);
+    }
+    touchSessions();
+    return session;
+  }
+
+  /** 방종 요약 메시지 자리를 길드별로 적어 둔다. */
+  function setSummaryMessage(sessionId, guildId, row = {}) {
+    const session = getSession(sessionId);
+    const id = cleanId(guildId);
+    const channelId = cleanId(row.channelId);
+    const messageId = cleanId(row.messageId);
+    if (!session || !id || !channelId || !messageId) return null;
+    if (!session.summaryMessages || typeof session.summaryMessages !== "object") session.summaryMessages = {};
+    session.summaryMessages[id] = {
+      channelId,
+      messageId,
+      offsetSec: Math.max(0, Math.floor(Number(row.offsetSec) || 0)),
+      at: Number(row.at) || now(),
+    };
+    touchSessions();
+    return session;
+  }
+
+  /** 다시보기 버튼을 달아 본 뒤 표시 — 같은 메시지를 두 번 훔치지 않게. */
+  function markVodLinked(sessionId, at = 0) {
+    const session = getSession(sessionId);
+    if (!session) return null;
+    session.vodLinkedAt = Number(at) || now();
+    touchSessions();
+    return session;
+  }
+
+  /**
+   * 다시보기는 붙었는데 아직 시점 버튼을 못 단 세션(오래된 것부터).
+   * @returns {Array}
+   */
+  function vodLinkPending({ limit = 3, maxAgeHours = VOD_LINK_HOURS } = {}) {
+    const at = now();
+    const out = [];
+    const span = Math.max(0, Number(maxAgeHours) || 0) * 60 * 60 * 1000;
+    for (let i = sessions.length - 1; i >= 0; i -= 1) {
+      const s = sessions[i];
+      if (!s.ended || !s.videoNo || s.vodLinkedAt) continue;
+      const hasRows = Array.isArray(s.realtimeMessages) && s.realtimeMessages.length > 0;
+      const hasSummary = s.summaryMessages && typeof s.summaryMessages === "object" && Object.keys(s.summaryMessages).length > 0;
+      if (!hasRows && !hasSummary) continue;
+      if (span && at - Number(s.endAt) > span) continue;
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   /** 최근 세션(최신순). */
@@ -629,6 +712,10 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     markNotified,
     markDigested,
     markRealtime,
+    addRealtimeMessage,
+    setSummaryMessage,
+    markVodLinked,
+    vodLinkPending,
     recordFlow,
     recent,
     digestTargets,

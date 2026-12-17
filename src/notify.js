@@ -14,7 +14,8 @@ import { mentionFor, applyMention, cleanId } from "./mentions.js";
 import { isQuietAt } from "./quiet.js";
 import { cleanKeywords } from "./keywords.js";
 import { sessionSparkline } from "./sparkline.js";
-import { timelineButtonRow } from "./timeline.js";
+import { sessionButtonRow } from "./vodlink.js";
+import { bestPeak } from "./peaks.js";
 
 const MAX_EMBEDS = 5;
 
@@ -46,10 +47,13 @@ export function buildHighlightEmbed(member, session, { top = 5 } = {}) {
   };
 }
 
-/** 방송 한 건 -> 알림 본문. 아래 [📋 타임라인 복사] 버튼을 함께 붙인다. */
+/**
+ * 방송 한 건 -> 알림 본문.
+ * 아래 [📋 타임라인 복사] 버튼과, 다시보기가 붙어 있으면 [🎬 최고 화력 시점] 링크 버튼을 함께 붙인다.
+ */
 export function buildSessionPayload(member, session, options = {}) {
   const payload = { embeds: [buildHighlightEmbed(member, session, options)], allowed_mentions: { parse: [] } };
-  const row = timelineButtonRow(session && session.id);
+  const row = sessionButtonRow(session);
   if (row) payload.components = [row];
   return payload;
 }
@@ -177,8 +181,18 @@ export async function notifySession({ client, store, session, top = 5, log = () 
     // 방종 요약은 방해금지 시간대에도 정상 발송한다(멘션만 서버 설정을 따른다).
     const payload = payloadWithMention(base, guild, { client, channel });
     try {
-      await channel.send(payload);
+      const message = await channel.send(payload);
       store.markNotified(session.id, guild.id);
+      // 다시보기가 늦게 붙는 경우를 대비해 방종 요약 메시지 자리도 적어 둔다.
+      const messageId = message && message.id ? String(message.id) : "";
+      if (messageId && typeof store.setSummaryMessage === "function") {
+        const best = bestPeak(session);
+        store.setSummaryMessage(session.id, guild.id, {
+          channelId: (channel && channel.id) || guild.channelId,
+          messageId,
+          offsetSec: best ? Number(best.offsetSec) || 0 : 0,
+        });
+      }
       sent += 1;
     } catch (error) {
       log(`[clip] ${guild.id} 전송 실패 — ${error && error.message ? error.message : error}`);
@@ -212,8 +226,21 @@ export async function notifyRealtime({ client, store, event, log = () => {} }) {
     }
     const payload = payloadWithMention(base, guild, { client, channel });
     try {
-      await channel.send(payload);
+      const message = await channel.send(payload);
       sent += 1;
+      // 이 알림이 어느 초에 울렸는지 적어 둔다 — 다시보기가 붙으면 그 자리로 가는 버튼을 달기 위해.
+      const messageId = message && message.id ? String(message.id) : "";
+      const sessionId = String((event.session && event.session.id) || "");
+      if (messageId && sessionId && typeof store.addRealtimeMessage === "function") {
+        const openAt = Number(event.session && event.session.openAt) || 0;
+        store.addRealtimeMessage(sessionId, {
+          channelId: (channel && channel.id) || guild.channelId,
+          messageId,
+          guildId: guild.id,
+          offsetSec: openAt ? Math.max(0, Math.floor((now - openAt) / 1000)) : 0,
+          at: now,
+        });
+      }
     } catch (error) {
       log(`[clip] ${guild.id} 실시간 알림 실패 — ${error && error.message ? error.message : error}`);
     }
