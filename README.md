@@ -145,7 +145,10 @@ curl -s -X POST http://127.0.0.1:6549/broadcast \
 
 - 인증: `Authorization: Bearer <BROADCAST_SECRET>` 또는 `x-broadcast-secret`. 시크릿이 없거나 틀리면 `401`, 서버에 `BROADCAST_SECRET` 이 아직 없으면 `503 broadcast_disabled`.
 - 본문: `{ title, content, dryRun }` — `content` 는 필수(`400 content_required`), `title` 은 비우면 `[안내] 자동클립 수집 봇 공지`.
-- `dryRun: true` → `{ ok, dryRun: true, total, guilds, channels: [{ guildId, channelId, mention, ... }] }` (실제로 보내지 않음)
+- `dryRun: true` → `{ ok, dryRun: true, total, guilds, channels: [{ guildId, channelId, mention, ... }], guildMentions }` (실제로 보내지 않음)
+- `guildMentions` 는 서버별 멘션 설정입니다 — 개인 봇의 `/서버현황` 이 서버 줄 끝에 붙입니다.
+  `{ "<guildId>": { highlight: { mention, mentionRoleId, mentionRoleName } | null, announce: { enabled, mention, mentionRoleId, mentionRoleName } | null } }`
+  (`highlight` = `/하이라이트 설정` 멘션, `announce` = `/봇 공지받기` — `enabled: false` 면 받지 않기). 역할 이름은 설정할 때 함께 저장해 두고, 예전 설정처럼 비어 있으면 이름 없이 id 만 돌려줍니다.
 - 실제 발송 → `{ ok, dryRun: false, total, guilds, sent, failed, failures: [...] }`. 채널은 `data/settings.json` 의 구독 설정을 따르되, `/봇 공지받기` 설정이 있으면 그게 최우선입니다 — `받지 않기` 서버는 빼고, 지정한 채널로 보내고, 지정한 멘션을 붙입니다.
 
 ### `GET /live-stats`

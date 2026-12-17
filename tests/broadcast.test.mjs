@@ -245,3 +245,66 @@ test("GET /broadcast 는 405", async () => {
     assert.equal(res.status, 405);
   });
 });
+
+// ---------- /서버현황 — 서버별 멘션 설정(guildMentions) ----------
+
+test("guildMentions — 하이라이트 멘션·봇 공지 멘션·받지 않기를 서버별로 돌려준다", async () => {
+  const store = createStore({ dir: tmpDir() });
+  store.setGuild(GUILD_A, {
+    channelId: "1550791266604818534",
+    mention: "role",
+    mentionRoleId: "777",
+    mentionRoleName: "클립 알림",
+  });
+  store.setGuild(GUILD_B, { channelId: "1582058047109599389" });
+  store.setAnnouncement(GUILD_B, { enabled: true, channelId: "1582058047109599389", mention: "here" });
+  store.setAnnouncement("1599999999999999999", { enabled: false });
+
+  const out = await runBroadcast({ client: null, store, content: "공지", dryRun: true });
+  assert.equal(out.status, 200);
+  const mentions = out.body.guildMentions;
+  assert.deepEqual(mentions[GUILD_A].highlight, { mention: "role", mentionRoleId: "777", mentionRoleName: "클립 알림" });
+  assert.equal(mentions[GUILD_A].announce, null, "봇 공지를 한 번도 안 정한 서버");
+  assert.equal(mentions[GUILD_B].highlight.mention, "none", "멘션을 안 고른 서버는 없음");
+  assert.deepEqual(mentions[GUILD_B].announce, { enabled: true, mention: "here", mentionRoleId: "", mentionRoleName: "" });
+  assert.equal(mentions["1599999999999999999"].announce.enabled, false, "받지 않기를 고른 서버도 함께");
+  assert.equal(mentions["1599999999999999999"].highlight, null);
+});
+
+test("POST /broadcast dryRun 응답에 guildMentions 가 실린다", async () => {
+  await withServer({}, async ({ base, store }) => {
+    store.setGuild(GUILD_A, { channelId: "1550791266604818534", mention: "everyone" });
+    const res = await post(base, { content: "공지", dryRun: true }, { "x-broadcast-secret": SECRET });
+    const body = await res.json();
+    assert.equal(body.guildMentions[GUILD_A].highlight.mention, "everyone");
+  });
+});
+
+test("/하이라이트 설정·/봇 공지받기 — 역할 이름도 함께 저장한다", () => {
+  const store = createStore({ dir: tmpDir() });
+  store.setGuild(GUILD_A, {
+    channelId: "1550791266604818534",
+    mention: "role",
+    mentionRoleId: "777",
+    mentionRoleName: "클립 알림",
+  });
+  assert.equal(store.guild(GUILD_A).mentionRoleName, "클립 알림");
+
+  // 방해금지를 켜고 꺼도 멘션·역할 이름이 그대로 남는다.
+  const base = { ...store.guild(GUILD_A), quietStart: 1, quietEnd: 8 };
+  store.setGuild(GUILD_A, base);
+  assert.equal(store.guild(GUILD_A).mentionRoleName, "클립 알림");
+
+  // 멘션을 @here 로 바꾸면 역할 이름은 비운다.
+  store.setGuild(GUILD_A, { ...base, mention: "here", mentionRoleId: "", mentionRoleName: "" });
+  assert.equal(store.guild(GUILD_A).mentionRoleName, "");
+
+  store.setAnnouncement(GUILD_B, {
+    enabled: true,
+    channelId: "1582058047109599389",
+    mention: "role",
+    mentionRoleId: "888",
+    mentionRoleName: "공지 알림",
+  });
+  assert.equal(store.announcement(GUILD_B).mentionRoleName, "공지 알림");
+});

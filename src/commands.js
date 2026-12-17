@@ -40,6 +40,14 @@ export const RECEIVE_CHOICES = [
   { name: "받지 않기", value: "off" },
 ];
 
+/** 역할 이름을 저장할 때 쓰는 짧은 한 줄(100자) — `/서버현황` 에 그대로 보여 준다. */
+function roleNameText(value) {
+  return String(value == null ? "" : value)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+}
+
 export { MODE_CHOICES, MODE_LABEL, SENSITIVITY_CHOICES, MENTION_CHOICES };
 
 export function commandDefinitions() {
@@ -520,6 +528,8 @@ async function handleAnnounceCommand({ interaction, store, log = () => {} }) {
     mentionType === "owner"
       ? cleanId(interaction.guild && interaction.guild.ownerId) || (previous && previous.mentionOwnerId) || ""
       : "";
+  // `/서버현황` 이 다른 서버에서 역할 이름으로 보여 줄 수 있게 함께 저장한다.
+  const mentionRoleName = mentionType === "role" ? roleNameText((roleOpt && roleOpt.name) || (previous && previous.mentionRoleName) || "") : "";
 
   const saved =
     typeof store.setAnnouncement === "function"
@@ -528,6 +538,7 @@ async function handleAnnounceCommand({ interaction, store, log = () => {} }) {
           channelId,
           mention: mentionType,
           mentionRoleId,
+          mentionRoleName,
           mentionOwnerId,
           guildName,
         })
@@ -599,6 +610,8 @@ export async function handleCommand({ interaction, store, collector, log = () =>
       mention === "owner"
         ? cleanId(interaction.guild && interaction.guild.ownerId) || prev.mentionOwnerId || ""
         : "";
+    // `/서버현황` 이 다른 서버에서 역할 이름으로 보여 줄 수 있게 함께 저장한다.
+    const mentionRoleName = mention === "role" ? roleNameText((roleOpt && roleOpt.name) || prev.mentionRoleName || "") : "";
 
     const guildName = guildNameOf(interaction);
     const saved = store.setGuild(guildId, {
@@ -609,6 +622,7 @@ export async function handleCommand({ interaction, store, collector, log = () =>
       sensitivity,
       mention,
       mentionRoleId,
+      mentionRoleName,
       mentionOwnerId,
       quietStart: prev.quietStart == null ? QUIET_OFF : prev.quietStart,
       quietEnd: prev.quietEnd == null ? QUIET_OFF : prev.quietEnd,
@@ -692,6 +706,7 @@ export async function handleCommand({ interaction, store, collector, log = () =>
       sensitivity: guild.sensitivity,
       mention: guild.mention,
       mentionRoleId: guild.mentionRoleId,
+      mentionRoleName: guild.mentionRoleName,
       mentionOwnerId: guild.mentionOwnerId,
     };
     const off = optBoolean(interaction, "끄기");

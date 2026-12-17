@@ -16,7 +16,7 @@
 import crypto from "node:crypto";
 import { resolveChannel } from "./notify.js";
 import { kstDateTime, oneLine } from "./util.js";
-import { mentionFor, applyMention, cleanId } from "./mentions.js";
+import { mentionFor, applyMention, cleanId, normalizeMentionType } from "./mentions.js";
 
 export const BROADCAST_CONTENT_MAX = 1900;
 export const BROADCAST_TITLE_MAX = 100;
@@ -98,6 +98,45 @@ export function broadcastTargets(store) {
   return { targets, guilds: guildIds.size };
 }
 
+/** 멘션 설정 한 줄을 `/서버현황` 이 읽기 좋은 모양으로 — 종류·역할 id·역할 이름. */
+function mentionShape(row) {
+  const mention = normalizeMentionType(row && row.mention);
+  return {
+    mention,
+    mentionRoleId: mention === "role" ? cleanId(row && row.mentionRoleId) : "",
+    mentionRoleName: mention === "role" ? String((row && row.mentionRoleName) || "").slice(0, 100) : "",
+  };
+}
+
+/**
+ * `/서버현황` 이 서버별 멘션 설정을 보여 줄 수 있게 저장소 설정을 서버마다 요약합니다.
+ *   highlight 하이라이트 알림 멘션(설정한 서버만)
+ *   announce  `/봇 공지받기` 설정 — enabled=false 면 '받지 않음'(null 이면 한 번도 안 정한 서버)
+ * @returns {Object<string, {highlight: object|null, announce: object|null}>}
+ */
+export function guildMentionOverview(store) {
+  const out = {};
+  const ensure = (guildId) => {
+    const id = cleanId(guildId);
+    if (!id) return null;
+    if (!out[id]) out[id] = { highlight: null, announce: null };
+    return out[id];
+  };
+  const guilds = store && typeof store.guilds === "function" ? store.guilds() || [] : [];
+  for (const guild of guilds) {
+    const row = ensure(guild && guild.id);
+    if (!row) continue;
+    row.highlight = mentionShape(guild);
+  }
+  const announcements = store && typeof store.announcements === "function" ? store.announcements() || [] : [];
+  for (const ann of announcements) {
+    const row = ensure(ann && ann.guildId);
+    if (!row) continue;
+    row.announce = { enabled: ann.enabled !== false, ...mentionShape(ann) };
+  }
+  return out;
+}
+
 /** 공지 본문 -> 임베드. 어느 봇이 보냈는지 꼬리말에 남긴다. */
 export function buildBroadcastEmbed({ title = "", content = "", now = Date.now() } = {}) {
   return {
@@ -137,6 +176,8 @@ export async function runBroadcast({
         total: targets.length,
         guilds,
         channels: targets,
+        // /서버현황 이 서버별 멘션 설정을 보여 줄 수 있게 함께 돌려준다.
+        guildMentions: guildMentionOverview(store),
         title: cleanTitle,
       },
     };

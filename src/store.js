@@ -107,6 +107,8 @@ function normalizeGuild(raw) {
     // 멘션 종류를 '원하는 역할'로 골랐는데 역할 id 가 없으면 멘션 없음으로 내린다.
     mention: mention === "role" && !mentionRoleId ? MENTION_DEFAULT : mention,
     mentionRoleId,
+    // `/서버현황` 이 다른 서버에서 역할 이름으로 보여 줄 수 있게 이름도 둔다(id 만으로는 읽을 수 없다).
+    mentionRoleName: mention === "role" && mentionRoleId ? cleanText(raw.mentionRoleName, 100) : "",
     mentionOwnerId,
     quietStart: quiet ? quiet.start : QUIET_OFF,
     quietEnd: quiet ? quiet.end : QUIET_OFF,
@@ -137,6 +139,7 @@ export function normalizeAnnouncement(raw, guildId = "") {
     enabled,
     mention: mention === "role" && !mentionRoleId ? MENTION_DEFAULT : mention,
     mentionRoleId,
+    mentionRoleName: mention === "role" && mentionRoleId ? cleanText(raw.mentionRoleName, 100) : "",
     mentionOwnerId,
     updatedAt: Number(raw.updatedAt) || 0,
   };
@@ -336,6 +339,7 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       enabled,
       mention: input.mention !== undefined ? input.mention : prev.mention,
       mentionRoleId: input.mentionRoleId !== undefined ? input.mentionRoleId : prev.mentionRoleId || "",
+      mentionRoleName: input.mentionRoleName !== undefined ? input.mentionRoleName : prev.mentionRoleName || "",
       mentionOwnerId: input.mentionOwnerId !== undefined ? input.mentionOwnerId : prev.mentionOwnerId || "",
       updatedAt: now(),
     };
