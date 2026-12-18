@@ -18,6 +18,7 @@ import { modeSendsDigest, modeSendsRealtime } from "./modes.js";
 import { startDiscordBot } from "./discord.js";
 import { kstDate, kstHour } from "./util.js";
 import { isQuietAt } from "./quiet.js";
+import { createMaintenanceClient } from "./maintenance.js";
 
 const defaultLog = (...args) => console.log(new Date().toISOString(), ...args);
 
@@ -60,6 +61,15 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
   });
 
   const startedAt = Date.now();
+
+  // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 잠금을 이 봇 커맨드에도 적용한다(15초 캐시·1.5초 타임아웃·실패 시 통과).
+  const maintenance = createMaintenanceClient({
+    url: config.maintenance.url,
+    ttlMs: config.maintenance.ttlMs,
+    timeoutMs: config.maintenance.timeoutMs,
+    log,
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
 
   const ctx = {
     store,
@@ -178,7 +188,7 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
   if (config.discordToken) {
     try {
       // 로그인은 뒤에서 계속 시도한다 — 네트워크가 끊겨도 수집·상태 서버는 먼저 돌아간다.
-      client = startDiscordBot({ store, collector, config, log, state: botState, presenceProvider });
+      client = startDiscordBot({ store, collector, config, log, state: botState, presenceProvider, maintenance });
     } catch (error) {
       client = null;
       log(`[discord] 봇을 켜지 못했어요 — ${error && error.message ? error.message : error}`);

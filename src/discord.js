@@ -17,6 +17,7 @@ import { REPLY_BUTTON_PREFIX, REPLY_MODAL_PREFIX, handleReplyButton, handleReply
 import { TIMELINE_BUTTON_PREFIX, handleTimelineButton } from "./timeline.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 import { recordEvent } from "./events.js";
+import { maintenanceNoticeEmbed, replyIfUnderMaintenance } from "./maintenance.js";
 
 export const DEFAULT_PRESENCE = "치지직 하이라이트 감시 중";
 /** 상태 메시지를 다시 밀어 주는 주기 — 상위 제어기(presence-control)가 바꾼 문구를 반영한다. */
@@ -228,6 +229,7 @@ export function startDiscordBot({
   graceMs = CONNECTION_GRACE_MS,
   presenceProvider = null,
   presenceRefreshMs = PRESENCE_REFRESH_MS,
+  maintenance = null,
 }) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   const token = config.discordToken;
@@ -340,6 +342,19 @@ export function startDiscordBot({
         return;
       }
       if (interaction.customId === REPORT_BUTTON_ID) {
+        // 점검 중(`제보` 잠금)이면 제보 입력창 대신 안내 임베드만 띄운다.
+        if (maintenance) {
+          let lock = null;
+          try {
+            lock = await maintenance.lockFor({ name: "제보" });
+          } catch (error) {
+            log(`[maintenance] 확인 실패 — ${describe(error)}`);
+          }
+          if (lock) {
+            await interaction.reply({ embeds: [maintenanceNoticeEmbed(lock)], ephemeral: true }).catch(() => {});
+            return;
+          }
+        }
         try {
           await interaction.showModal(dashboardReportModal());
         } catch (error) {
@@ -365,6 +380,18 @@ export function startDiscordBot({
 
     // 제보 입력창 제출 → 노션 표·운영자 채널
     if (interaction.isModalSubmit && interaction.isModalSubmit() && interaction.customId === REPORT_MODAL_ID) {
+      if (maintenance) {
+        let lock = null;
+        try {
+          lock = await maintenance.lockFor({ name: "제보" });
+        } catch (error) {
+          log(`[maintenance] 확인 실패 — ${describe(error)}`);
+        }
+        if (lock) {
+          await interaction.reply({ embeds: [maintenanceNoticeEmbed(lock)], ephemeral: true }).catch(() => {});
+          return;
+        }
+      }
       try {
         await handleDashboardReport({ interaction, config, log });
       } catch (error) {
@@ -388,6 +415,8 @@ export function startDiscordBot({
       return;
     }
     if (!interaction.isChatInputCommand()) return;
+    // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 에 잠긴 커맨드는 실제 처리 전에 안내 임베드로 답한다.
+    if (await replyIfUnderMaintenance({ interaction, maintenance, log })) return;
     if (interaction.commandName === DASHBOARD_NAME) {
       try {
         await interaction.deferReply();

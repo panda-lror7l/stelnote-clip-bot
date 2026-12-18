@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { MEMBERS, pickMembers } from "./members.js";
 import { clampInt } from "./util.js";
+import { DEFAULT_MAINTENANCE_URL, MAINTENANCE_TIMEOUT_MS, MAINTENANCE_TTL_MS } from "./maintenance.js";
 
 export const VERSION = "0.1.0";
 
@@ -81,6 +82,12 @@ export function createConfig(env = process.env) {
     discordToken: String(env.CLIP_BOT_TOKEN || env.DISCORD_TOKEN || "").trim(),
     // POST /broadcast 인증 — 개인 봇(tabi-my-bot)과 같은 값을 쓴다. 비어 있으면 공지 수신을 끈다.
     broadcastSecret: String(env.BROADCAST_SECRET || "").trim(),
+    // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 잠금을 이 봇 커맨드에도 적용한다.
+    maintenance: {
+      url: String(env.MAINTENANCE_URL || "").trim() || DEFAULT_MAINTENANCE_URL,
+      ttlMs: clampInt(env.MAINTENANCE_TTL_MS, 1000, 600000, MAINTENANCE_TTL_MS),
+      timeoutMs: clampInt(env.MAINTENANCE_TIMEOUT_MS, 100, 10000, MAINTENANCE_TIMEOUT_MS),
+    },
     // /제보 — 표와 채널 자리는 여기에만 둔다(로그·화면에 찍지 않는다).
     report: {
       channelId: String(env.REPORT_CHANNEL_ID || "").trim(),

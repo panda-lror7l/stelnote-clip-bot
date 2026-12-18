@@ -187,6 +187,8 @@ curl -s http://127.0.0.1:7042/live-stats | head -40
 | `DISCORD_TOKEN` | (없음) | 넣으면 디스코드 봇도 함께 켜집니다. 없으면 수집만 |
 | `CLIP_BOT_TOKEN` | (없음) | `DISCORD_TOKEN` 대신 쓸 수 있는 이름 — 한 프로세스에서 다른 봇과 함께 돌릴 때 이 이름을 먼저 봅니다 |
 | `BROADCAST_SECRET` | (없음) | `POST /broadcast` 인증 시크릿 — 개인 봇(`tabi-my-bot`)의 `CLIP_BROADCAST_SECRET` 과 같은 값. 비우면 공지 수신을 끕니다 |
+| `MAINTENANCE_URL` | `https://tabi-my-bot.stelnote.workers.dev/api/maintenance` | 개인 봇 `/점검모드` 잠금 설정 주소 — 잠긴 커맨드는 `🛠️ 잠시 점검 중이에요` 안내만 보냅니다 |
+| `MAINTENANCE_TTL_MS` | `15000` | 위 잠금 설정을 다시 읽는 주기 |
 | `PORT` | `7042` | 상태 서버 포트 |
 | `DATA_DIR` | `/home/container/data` (없으면 `./data`) | JSON 저장 위치 |
 | `WATCH_MEMBERS` | 15명 전부 | `tabi,lize` 처럼 감시 대상을 줄일 때 |
