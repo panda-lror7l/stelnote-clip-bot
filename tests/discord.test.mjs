@@ -9,7 +9,10 @@ import {
   loginRetryDelay,
   loginUntilReady,
   pruneOrphanGuilds,
+  clipPresencePayload,
+  DEFAULT_PRESENCE,
 } from "../src/discord.js";
+import { ActivityType } from "discord.js";
 
 const TOKEN = "test-token";
 
@@ -282,4 +285,21 @@ test("서버에서 나가면 그 서버 설정을 지우고 로그를 남긴다"
   assert.equal(forgetGuild({ store, guild: { id: "2" }, log }), false);
   assert.equal(lines.length, 1);
   assert.equal(forgetGuild({ store, guild: null, log }), false);
+});
+
+test("clipPresencePayload — 기본 문구와 동적 상태(사용자 지정 state 포함)", () => {
+  assert.deepEqual(clipPresencePayload(null), {
+    status: "online",
+    activities: [{ name: DEFAULT_PRESENCE, type: ActivityType.Watching }],
+  });
+  assert.equal(DEFAULT_PRESENCE, "치지직 하이라이트 감시 중");
+  assert.deepEqual(clipPresencePayload({ name: "클립 수집 중", type: ActivityType.Playing }), {
+    status: "online",
+    activities: [{ name: "클립 수집 중", type: ActivityType.Playing }],
+  });
+  assert.deepEqual(clipPresencePayload({ name: "Custom Status", type: ActivityType.Custom, state: "내 문구" }), {
+    status: "online",
+    activities: [{ name: "Custom Status", type: ActivityType.Custom, state: "내 문구" }],
+  });
+  assert.equal(clipPresencePayload({ name: "  " }).activities[0].name, DEFAULT_PRESENCE);
 });

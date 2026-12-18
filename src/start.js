@@ -21,7 +21,7 @@ import { isQuietAt } from "./quiet.js";
 
 const defaultLog = (...args) => console.log(new Date().toISOString(), ...args);
 
-export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, openChatImpl } = {}) {
+export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, openChatImpl, presenceProvider = null } = {}) {
   const config = createConfig(env);
   const store = createStore({ dir: config.dataDir, log });
   let client = null;
@@ -178,7 +178,7 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
   if (config.discordToken) {
     try {
       // 로그인은 뒤에서 계속 시도한다 — 네트워크가 끊겨도 수집·상태 서버는 먼저 돌아간다.
-      client = startDiscordBot({ store, collector, config, log, state: botState });
+      client = startDiscordBot({ store, collector, config, log, state: botState, presenceProvider });
     } catch (error) {
       client = null;
       log(`[discord] 봇을 켜지 못했어요 — ${error && error.message ? error.message : error}`);
@@ -219,5 +219,15 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
     });
   }
 
-  return { config, store, collector, server, startedAt, status: botStatus, stop };
+  /** 상태 메시지를 지금 바로 다시 계산해 반영한다(presence-control 이 바뀐 설정을 알렸을 때). */
+  function refreshPresence() {
+    try {
+      if (client && typeof client.refreshPresence === "function") return client.refreshPresence();
+    } catch (e) {
+      // 상태 메시지는 없어도 그만.
+    }
+    return null;
+  }
+
+  return { config, store, collector, server, startedAt, status: botStatus, stop, refreshPresence };
 }

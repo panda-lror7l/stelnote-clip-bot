@@ -18,7 +18,22 @@ import { TIMELINE_BUTTON_PREFIX, handleTimelineButton } from "./timeline.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 import { recordEvent } from "./events.js";
 
-const PRESENCE = "치지직 하이라이트 감시 중";
+export const DEFAULT_PRESENCE = "치지직 하이라이트 감시 중";
+/** 상태 메시지를 다시 밀어 주는 주기 — 상위 제어기(presence-control)가 바꾼 문구를 반영한다. */
+export const PRESENCE_REFRESH_MS = 60 * 1000;
+
+/**
+ * setPresence 에 넣을 활동 payload 하나.
+ * activity = { name, type, state? } — 없거나 비면 기본 Watching 문구.
+ * 사용자 지정(type 4)은 name 대신 state 에 문구를 넣는다.
+ */
+export function clipPresencePayload(activity, fallback = DEFAULT_PRESENCE) {
+  const name = (activity && String(activity.name || "").trim()) || fallback;
+  const type = activity && Number.isInteger(activity.type) ? activity.type : ActivityType.Watching;
+  const entry = { name, type };
+  if (activity && activity.state) entry.state = String(activity.state);
+  return { status: "online", activities: [entry] };
+}
 
 /** 로그인 재시도 간격 — 마지막 값(5분)을 계속 쓴다. */
 export const LOGIN_RETRY_MS = [15 * 1000, 30 * 1000, 60 * 1000, 120 * 1000, 300 * 1000];
@@ -202,21 +217,58 @@ export function createGuildTracker({ store, log = () => {} } = {}) {
  * 디스코드와 상관없이 먼저 돌아야 하기 때문이다.
  * @returns {Client}
  */
-export function startDiscordBot({ store, collector, config, log = () => {}, state = null, wait = defaultWait, checkMs = CONNECTION_CHECK_MS, graceMs = CONNECTION_GRACE_MS }) {
+export function startDiscordBot({
+  store,
+  collector,
+  config,
+  log = () => {},
+  state = null,
+  wait = defaultWait,
+  checkMs = CONNECTION_CHECK_MS,
+  graceMs = CONNECTION_GRACE_MS,
+  presenceProvider = null,
+  presenceRefreshMs = PRESENCE_REFRESH_MS,
+}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   const token = config.discordToken;
   const guildTracker = createGuildTracker({ store, log });
+  let presenceTimer = null;
+  let presenceKey = "";
+
+  /** 지금 상태 메시지 — presenceProvider 가 준 활동이 있으면 그것, 없으면 기본 문구. */
+  function applyPresence(force = false) {
+    try {
+      if (!client.user) return null;
+      let activity = null;
+      if (typeof presenceProvider === "function") {
+        try {
+          activity = presenceProvider();
+        } catch (e) {
+          activity = null;
+        }
+      }
+      const payload = clipPresencePayload(activity);
+      const key = JSON.stringify(payload.activities);
+      if (!force && key === presenceKey) return payload;
+      presenceKey = key;
+      client.user.setPresence(payload);
+      return payload;
+    } catch (e) {
+      // 상태 문구는 없어도 그만.
+      return null;
+    }
+  }
+  client.refreshPresence = () => applyPresence(false);
 
   client.once(Events.ClientReady, async (ready) => {
     log(`[discord] 로그인 — ${ready.user.tag} · 서버 ${ready.guilds.cache.size}곳`);
     remember(state, { connected: true, readyAt: Date.now(), userTag: ready.user.tag, guilds: ready.guilds.cache.size });
-    try {
-      ready.user.setPresence({
-        activities: [{ name: PRESENCE, type: ActivityType.Watching }],
-        status: "online",
-      });
-    } catch (e) {
-      // 상태 문구는 없어도 그만.
+    applyPresence(true);
+    if (typeof presenceProvider === "function" && !presenceTimer) {
+      presenceTimer = setInterval(() => {
+        if (client.isReady && client.isReady()) applyPresence(false);
+      }, Math.max(1000, Number(presenceRefreshMs) || PRESENCE_REFRESH_MS));
+      if (typeof presenceTimer.unref === "function") presenceTimer.unref();
     }
     let orphans = [];
     try {
