@@ -1,7 +1,11 @@
 // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 잠금을 이 봇의 커맨드에도 적용합니다.
 //
 // 잠금 설정은 tabi-my-bot 의 `GET /api/maintenance` 가 돌려준다.
-//   { ok, all, locked: { "<기능이름>": { message, since } }, features, updatedAt }
+//   { ok, all, locked: { "<기능이름>": { message, since } },      ← 전체 봇 대상(기존 형식)
+//     bots: { all: {...}, panda: {...}, stelnote: {...}, clip: {...} },  ← 봇별
+//     features, updatedAt }
+//   · 이 봇은 `clip` — 전체 봇(all) 잠금과 자동클립 수집 전용(clip) 잠금만 보고
+//     개인 봇(panda)·스텔노트 알림(stelnote) 전용 잠금은 무시합니다.
 //   · 이름은 `하이라이트`, `하이라이트 설정`, `봇 공지받기`, `대시보드`, `제보` … 또는 `전체`
 //   · 15초 TTL 캐시 · 1.5초 타임아웃 · 실패하면 잠금이 없는 것으로 보고 명령을 그대로 실행합니다(fail-open).
 
@@ -12,6 +16,9 @@ export const MAINTENANCE_ALL = "전체";
 export const MAINTENANCE_MESSAGE_MAX = 200;
 export const DEFAULT_MAINTENANCE_MESSAGE = "지금은 점검 중이에요. 잠시 뒤 다시 이용해 주세요.";
 export const MAINTENANCE_COLOR = 0xfee75c;
+// 이 봇의 점검 범위 아이디. 개인 봇 `/점검모드` 의 `대상봇` choices 와 같은 값이다.
+export const MAINTENANCE_BOT_ID = "clip";
+const BOT_SCOPE_PREFIXES = ["panda", "stelnote", "clip"];
 
 // 잠금 이름을 비교할 때 '/'·공백·대소문자 차이를 없앱니다.
 export function maintenanceKey(value) {
@@ -48,8 +55,24 @@ function cleanMessage(value) {
   return text || DEFAULT_MAINTENANCE_MESSAGE;
 }
 
-/** API 응답을 안전한 모양으로 — 망가졌으면 빈 잠금. */
-export function normalizeMaintenanceState(raw) {
+function splitScopedName(rawName) {
+  const raw = String(rawName == null ? "" : rawName).trim();
+  const i = raw.indexOf(":");
+  if (i > 0) {
+    const prefix = raw.slice(0, i).trim().toLowerCase();
+    if (BOT_SCOPE_PREFIXES.includes(prefix) || prefix === "all") {
+      return { scope: prefix, name: raw.slice(i + 1).trim() };
+    }
+  }
+  return { scope: "all", name: raw };
+}
+
+/**
+ * API 응답을 안전한 모양으로 — 망가졌으면 빈 잠금.
+ * 이 봇(botId)에 해당하는 잠금만 남깁니다: 전체 봇(all) 잠금 + 이 봇 전용 잠금.
+ * 다른 봇(panda·stelnote) 전용 잠금은 버립니다. 예전 모양(locked 만 있는 응답)은 전부 전체 봇 대상으로 읽습니다.
+ */
+export function normalizeMaintenanceState(raw, botId = MAINTENANCE_BOT_ID) {
   let value = raw;
   if (typeof raw === "string") {
     try {
@@ -58,24 +81,45 @@ export function normalizeMaintenanceState(raw) {
       value = null;
     }
   }
-  const lockedIn = value && typeof value === "object" && value.locked && typeof value.locked === "object" ? value.locked : {};
+  const self = String(botId || MAINTENANCE_BOT_ID).trim().toLowerCase();
   const locked = {};
-  for (const [rawName, entry] of Object.entries(lockedIn)) {
-    const key = canonicalMaintenanceKey(rawName);
-    if (!key) continue;
-    const item = entry && typeof entry === "object" ? entry : {};
-    const feature = String(rawName).replace(/^\/+/, "").trim();
-    locked[key] = {
-      feature: key === maintenanceKey(MAINTENANCE_ALL) ? MAINTENANCE_ALL : feature || key,
-      message: cleanMessage(item.message),
-      since: Number(item.since) || 0,
-    };
+  const addEntries = (map, mapScope = "all") => {
+    if (!map || typeof map !== "object") return;
+    for (const [rawName, entry] of Object.entries(map)) {
+      const split = splitScopedName(rawName);
+      const item = entry && typeof entry === "object" ? entry : {};
+      const itemBot = typeof item.bot === "string" ? item.bot.trim().toLowerCase() : "";
+      let scope = split.scope;
+      if (scope === "all" && mapScope !== "all") scope = mapScope;
+      if (itemBot && (BOT_SCOPE_PREFIXES.includes(itemBot) || itemBot === "all")) scope = itemBot;
+      if (scope !== "all" && scope !== self) continue;
+      const key = canonicalMaintenanceKey(split.name);
+      if (!key) continue;
+      const feature = String(split.name).replace(/^\/+/, "").trim();
+      const prev = locked[key];
+      // 이 봇 전용 잠금이 전체 봇 잠금보다 먼저(더 좁게) 걸린다.
+      if (prev && prev.bot !== "all" && scope === "all") continue;
+      locked[key] = {
+        feature: key === maintenanceKey(MAINTENANCE_ALL) ? MAINTENANCE_ALL : feature || key,
+        message: cleanMessage(item.message),
+        since: Number(item.since) || 0,
+        bot: scope,
+      };
+    }
+  };
+  const bots = value && typeof value === "object" && value.bots && typeof value.bots === "object" ? value.bots : null;
+  if (bots) {
+    addEntries(bots.all, "all");
+    addEntries(bots[self], self);
+  } else if (value && typeof value === "object") {
+    addEntries(value.locked, "all");
   }
   if (value && value.all === true && !locked[maintenanceKey(MAINTENANCE_ALL)]) {
     locked[maintenanceKey(MAINTENANCE_ALL)] = {
       feature: MAINTENANCE_ALL,
       message: cleanMessage(value.message),
       since: Number(value.updatedAt) || 0,
+      bot: "all",
     };
   }
   return { locked };
@@ -101,10 +145,10 @@ export function findMaintenanceLock(state, { name = "", sub = "" } = {}) {
   keys.push(maintenanceKey(base));
   for (const key of keys) {
     const hit = key ? locked[key] : null;
-    if (hit) return { feature: hit.feature || key, command, message: hit.message, since: hit.since };
+    if (hit) return { feature: hit.feature || key, command, message: hit.message, since: hit.since, bot: hit.bot || "all" };
   }
   const all = locked[maintenanceKey(MAINTENANCE_ALL)];
-  if (all) return { feature: MAINTENANCE_ALL, command, message: all.message, since: all.since };
+  if (all) return { feature: MAINTENANCE_ALL, command, message: all.message, since: all.since, bot: all.bot || "all" };
   return null;
 }
 

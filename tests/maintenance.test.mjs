@@ -4,6 +4,7 @@ import {
   DEFAULT_MAINTENANCE_MESSAGE,
   DEFAULT_MAINTENANCE_URL,
   MAINTENANCE_ALL,
+  MAINTENANCE_BOT_ID,
   MAINTENANCE_COLOR,
   canonicalMaintenanceKey,
   commandQueryOf,
@@ -73,7 +74,7 @@ test("normalizeMaintenanceState — 망가진 값은 빈 잠금, all:true 도 �
     locked: { "봇 공지받기": { message: "공지받기 점검 중", since: 10 }, "하이라이트  설정": { message: "" } },
     updatedAt: 10,
   });
-  assert.deepEqual(state.locked["봇공지받기"], { feature: "봇 공지받기", message: "공지받기 점검 중", since: 10 });
+  assert.deepEqual(state.locked["봇공지받기"], { feature: "봇 공지받기", message: "공지받기 점검 중", since: 10, bot: "all" });
   assert.equal(state.locked["하이라이트설정"].message, DEFAULT_MAINTENANCE_MESSAGE);
   const all = normalizeMaintenanceState({ ok: true, all: true, locked: {}, updatedAt: 5 });
   assert.equal(findMaintenanceLock(all, { name: "제보" }).feature, MAINTENANCE_ALL);
@@ -109,6 +110,74 @@ test("maintenanceNoticeEmbed — 🛠️ 잠시 점검 중이에요 임베드(�
   const all = maintenanceNoticeEmbed({ feature: MAINTENANCE_ALL, message: "" });
   assert.equal(all.description, DEFAULT_MAINTENANCE_MESSAGE);
   assert.match(all.fields[0].value, /전체 기능/);
+});
+
+test("normalizeMaintenanceState — 봇별(bots) 응답에서 전체 봇 + 자동클립 수집 잠금만 남긴다", () => {
+  assert.equal(MAINTENANCE_BOT_ID, "clip");
+  const state = normalizeMaintenanceState({
+    ok: true,
+    all: false,
+    locked: {},
+    bots: {
+      all: { 제보: { message: "전체 봇 제보", since: 100 } },
+      panda: { 제보: { message: "판다 제보", since: 200 }, 상태: { message: "판다 상태", since: 200 } },
+      stelnote: { "봇 공지받기": { message: "스텔노트만 공지 점검", since: 300 }, 전체: { message: "스텔노트 전체", since: 300 } },
+      clip: { 하이라이트: { message: "클립만 하이라이트 점검", since: 400 }, 제보: { message: "클립 제보 점검", since: 400 } },
+    },
+    updatedAt: 400,
+  });
+  assert.equal(state.locked["하이라이트"].message, "클립만 하이라이트 점검");
+  assert.equal(state.locked["하이라이트"].bot, "clip");
+  assert.equal(state.locked["제보"].message, "클립 제보 점검", "클립 전용이 전체 봇 제보보다 먼저");
+  assert.equal(state.locked["제보"].bot, "clip");
+  assert.equal(state.locked["봇공지받기"], undefined, "스텔노트 전용은 무시");
+  assert.equal(state.locked["전체"], undefined, "스텔노트 전용 전체 잠금은 무시");
+  assert.equal(findMaintenanceLock(state, { name: "대시보드" }), null);
+  assert.equal(findMaintenanceLock(state, { name: "하이라이트", sub: "보기" }).feature, "하이라이트");
+  // 다른 봇을 지정해 정규화하면 그 봇 기준
+  const asStel = normalizeMaintenanceState({ bots: { all: { 제보: { message: "전체 봇 제보" } }, stelnote: { 전체: { message: "스텔노트 전체" } } } }, "stelnote");
+  assert.equal(findMaintenanceLock(asStel, { name: "대시보드" }).feature, MAINTENANCE_ALL);
+  assert.equal(findMaintenanceLock(asStel, { name: "대시보드" }).bot, "stelnote");
+  // 예전 모양(locked 만 있음)은 전체 봇 대상으로 읽는다
+  const legacy = normalizeMaintenanceState({ locked: { 제보: { message: "옛 형식 제보" } } });
+  assert.equal(findMaintenanceLock(legacy, { name: "제보" }).message, "옛 형식 제보");
+  assert.equal(findMaintenanceLock(legacy, { name: "제보" }).bot, "all");
+});
+
+test("normalizeMaintenanceState — locked 안의 봇 접두사 키도 범위대로 걸러낸다", () => {
+  const state = normalizeMaintenanceState({
+    locked: {
+      "panda:제보": { message: "판다 제보" },
+      "stelnote:하이라이트": { message: "스텔노트 하이라이트" },
+      "clip:하이라이트": { message: "클립 하이라이트" },
+      대시보드: { message: "공통 대시보드" },
+    },
+  });
+  assert.equal(state.locked["하이라이트"].message, "클립 하이라이트");
+  assert.equal(state.locked["대시보드"].message, "공통 대시보드");
+  assert.equal(state.locked["제보"], undefined);
+});
+
+test("replyIfUnderMaintenance — 스텔노트·판다 전용 잠금은 클립봇을 막지 않는다", async () => {
+  const response = jsonResponse({
+    ok: true,
+    all: false,
+    locked: {},
+    bots: {
+      all: {},
+      panda: { 하이라이트: { message: "판다만 하이라이트", since: NOW } },
+      stelnote: { 전체: { message: "스텔노트 전체 점검", since: NOW } },
+      clip: { 하이라이트: { message: "클립만 하이라이트 점검 중", since: NOW } },
+    },
+    updatedAt: NOW,
+  });
+  const client = createMaintenanceClient({ now: () => NOW, fetchImpl: async () => response });
+  const blocked = fakeInteraction({ commandName: "하이라이트", sub: "설정" });
+  assert.equal(await replyIfUnderMaintenance({ interaction: blocked, maintenance: client }), true);
+  assert.equal(blocked.replies[0].embeds[0].description, "클립만 하이라이트 점검 중");
+  // 하이라이트만 있고 전체 잠금은 없으므로 /제보·/대시보드는 그대로
+  assert.equal(await replyIfUnderMaintenance({ interaction: fakeInteraction({ commandName: "제보" }), maintenance: client }), false);
+  assert.equal(await replyIfUnderMaintenance({ interaction: fakeInteraction({ commandName: "대시보드" }), maintenance: client }), false);
 });
 
 test("commandQueryOf — commandName 과 서브커맨드(없으면 빈 문자열)를 꺼낸다", () => {
