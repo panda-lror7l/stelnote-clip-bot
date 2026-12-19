@@ -68,8 +68,20 @@ export function buildTimelineText(session, { member = null } = {}) {
   const peaks = (Array.isArray(session.peaks) ? session.peaks : [])
     .slice()
     .sort((a, b) => (Number(a && a.offsetSec) || 0) - (Number(b && b.offsetSec) || 0));
-  if (peaks.length) {
-    for (const peak of peaks) lines.push(peakLine(peak));
+  // 🎤 콘서트 무대 감지 시점 — 피크와 시간 순으로 합쳐 [멤버 등장: OOO] 태그로 보여 준다.
+  const stages = Array.isArray(session.stages) ? session.stages.filter(Boolean) : [];
+  const events = [
+    ...peaks.map((peak) => ({ offsetSec: Math.max(0, Number(peak && peak.offsetSec) || 0), peak })),
+    ...stages.map((row) => ({ offsetSec: Math.max(0, Number(row && row.offsetSec) || 0), stage: row })),
+  ].sort((a, b) => a.offsetSec - b.offsetSec);
+  if (events.length) {
+    for (const event of events) {
+      if (event.stage) {
+        lines.push(`${stamp(event.offsetSec)} 🎤 [멤버 등장: ${oneLine(event.stage.memberName || "멤버", 40)}]`);
+      } else {
+        lines.push(peakLine(event.peak));
+      }
+    }
   } else {
     lines.push("하이라이트 구간을 찾지 못했어요.");
   }

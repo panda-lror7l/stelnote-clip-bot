@@ -1,5 +1,10 @@
 // 스텔라이브 15명 — 치지직 채널 ID 와 상징색.
 // 공개된 채널 정보만 담는다(비밀키·내부 경로 없음).
+// 콘서트 당일(2026-12-20) 감시하는 공식 채널은 OFFICIAL_MEMBER 로 따로 두고 findMember 가 함께 찾습니다.
+
+import { OFFICIAL_MEMBER } from "./concert.js";
+
+export { OFFICIAL_MEMBER };
 
 export const MEMBERS = [
   { id: "yuni", name: "아야츠노 유니", color: "#ad97f3", channelId: "45e71a76e949e16a34764deb962f9d9f" },
@@ -19,7 +24,7 @@ export const MEMBERS = [
   { id: "gangji", name: "강지", color: "#8182b8", channelId: "b5ed5db484d04faf4d150aedd362f34b" },
 ];
 
-/** id 또는 이름(공백 무시)으로 멤버 찾기. 없으면 null. */
+/** id 또는 이름(공백 무시)으로 멤버 찾기. 공식 채널(official)도 찾습니다. 없으면 null. */
 export function findMember(key) {
   const raw = String(key == null ? "" : key).trim();
   if (!raw) return null;
@@ -27,6 +32,7 @@ export function findMember(key) {
   const flat = raw.replace(/\s+/g, "");
   return (
     MEMBERS.find((m) => m.id.toLowerCase() === lower) ||
+    (OFFICIAL_MEMBER.id === lower || OFFICIAL_MEMBER.name.replace(/\s+/g, "").includes(flat) ? OFFICIAL_MEMBER : null) ||
     MEMBERS.find((m) => m.name.replace(/\s+/g, "") === flat) ||
     MEMBERS.find((m) => m.name.replace(/\s+/g, "").includes(flat)) ||
     null

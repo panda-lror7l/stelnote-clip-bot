@@ -54,7 +54,17 @@ function sessionView(session) {
       ratio: Number(peak.ratio) || 0,
       perMin: Number(peak.perMin) || 0,
       keywords: Array.isArray(peak.keywords) ? peak.keywords : [],
+      ...(peak.stageName ? { stageName: peak.stageName } : {}),
       url: session.videoNo ? videoUrl(session.videoNo, peak.offsetSec) : "",
+    })),
+    // 🎤 콘서트 무대·멤버 등장 감지 시점(공식 채널 세션)
+    stages: (Array.isArray(session.stages) ? session.stages : []).map((row) => ({
+      offsetSec: row.offsetSec,
+      at: stamp(row.offsetSec),
+      memberId: row.memberId,
+      memberName: row.memberName,
+      mentions: Number(row.mentions) || 0,
+      url: session.videoNo ? videoUrl(session.videoNo, row.offsetSec) : "",
     })),
   };
 }

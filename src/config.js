@@ -126,5 +126,13 @@ export function createConfig(env = process.env) {
       // 방송 시작 후 이 시간이 지나기 전에는 실시간 급등 알림을 보내지 않는다.
       warmupMs: clampInt(env.REALTIME_WARMUP_MS || env.WARMUP_MS, 0, MAX_WARMUP_MS, DEFAULT_WARMUP_MS),
     },
+    // 🎤 콘서트 무대·멤버 등장 감지 — 공식 채널 채팅에서 짧은 창 동안 이름 언급이 몰릴 때.
+    //   alertChannelId 는 개인/테스트 채널에만 조용히 보낼 때 쓴다(비어 있으면 타임라인 태그만).
+    stage: {
+      windowMs: clampInt(env.STAGE_WINDOW_MS, 5000, 120000, 30000),
+      minMentions: clampInt(env.STAGE_MIN_MENTIONS, 2, 200, 8),
+      cooldownMs: clampInt(env.STAGE_COOLDOWN_MS, 60000, 1800000, 240000),
+      alertChannelId: String(env.STAGE_ALERT_CHANNEL_ID || "").replace(/\D/g, ""),
+    },
   };
 }
