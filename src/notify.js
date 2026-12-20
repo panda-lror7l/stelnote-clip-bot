@@ -7,7 +7,6 @@
 
 import { findMember, colorInt } from "./members.js";
 import { videoUrl } from "./chzzk.js";
-import { OFFICIAL_CHANNEL_URL } from "./concert.js";
 import { modeSendsRealtime, modeSendsSession } from "./modes.js";
 import { kstDate, kstDateTime, stamp, oneLine, humanDuration } from "./util.js";
 import { normalizeSensitivity } from "./sensitivity.js";
@@ -30,15 +29,8 @@ export function guildWantsMember(guild, memberId) {
 export function buildHighlightEmbed(member, session, { top = 5 } = {}) {
   const peaks = (Array.isArray(session.peaks) ? session.peaks : []).slice(0, top);
   const lines = peaks.map(
-    (peak, index) =>
-      `**${index + 1}.** [${stamp(peak.offsetSec)}](${videoUrl(session.videoNo, peak.offsetSec)}) · ${peak.reason}` +
-      (peak.stageName ? ` · 🎤 [멤버 등장: ${peak.stageName}]` : "")
+    (peak, index) => `**${index + 1}.** [${stamp(peak.offsetSec)}](${videoUrl(session.videoNo, peak.offsetSec)}) · ${peak.reason}`
   );
-  // 🎤 콘서트 무대 감지 — 공식 채널 세션이면 [멤버 등장: OOO] 태그를 따로 보여 준다(최대 3개).
-  const stages = Array.isArray(session.stages) ? session.stages.slice(0, 3) : [];
-  if (stages.length) {
-    lines.push("", ...stages.map((row) => `🎤 [멤버 등장: ${row.memberName}] ${stamp(row.offsetSec)}`));
-  }
   // 방송 전체의 화력 흐름을 14칸 스파크라인으로 압축해 붙인다.
   const spark = sessionSparkline(session);
   const head = lines.join("\n") || "채팅이 크게 터진 구간을 찾지 못했어요.";
@@ -94,8 +86,6 @@ export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.n
   // 최근 20초 버퍼에서 뽑은 인기 단어 최대 3개.
   const keywords = cleanKeywords(summary.keywords);
   if (keywords.length) lines.push(`💬 주요 반응 · ${keywords.join(" · ")}`);
-  const stage = summary.stage && summary.stage.memberName ? summary.stage : null;
-  if (stage) lines.push(`🎤 [멤버 등장: ${stage.memberName}]`);
   if (elapsedSec) lines.push(`· 방송 시작 후 ${humanDuration(elapsedSec)}`);
 
   return {
@@ -111,42 +101,6 @@ export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.n
 /** 생방 실시간 알림 본문. */
 export function buildRealtimePayload(member, event = {}) {
   return { embeds: [buildRealtimeEmbed(member, event)], allowed_mentions: { parse: [] } };
-}
-
-/** 🎤 콘서트 무대·멤버 등장 알림 임베드 — "🎤 지금 {멤버} 무대/등장 중!" */
-export function buildStageEmbed(event = {}) {
-  const member = event.member || findMember(event.memberId) || {};
-  const name = event.memberName || member.name || "멤버";
-  const seconds = Math.max(1, Math.round((Number(event.windowMs) || 30000) / 1000));
-  return {
-    title: `🎤 지금 ${name} 무대/등장 중!`,
-    url: OFFICIAL_CHANNEL_URL,
-    color: colorInt(member.color),
-    description: `최근 ${seconds}초 동안 채팅에서 **${Number(event.mentions) || 0}번** 언급됐어요.\n· 공식 채널 · ${oneLine((event.session && event.session.title) || "스텔라이브 크리스마스 콘서트", 80)}`,
-    footer: { text: "비공식 팬 도구 · 콘서트 무대 감지" },
-    timestamp: new Date(Number(event.at) || Date.now()).toISOString(),
-  };
-}
-
-/**
- * 멤버 등장 알림을 개인/테스트 채널 한 곳에만 보낸다 — 공개 구독 서버 전체로는 보내지 않는다.
- * @returns {Promise<number>} 보냈으면 1, 채널이 없거나 실패하면 0
- */
-export async function notifyStage({ client, event, channelId, log = () => {} }) {
-  const id = String(channelId == null ? "" : channelId).replace(/\D/g, "");
-  if (!client || !event || !id) return 0;
-  const channel = await resolveChannel(client, id);
-  if (!channel) {
-    log(`[clip] 멤버 등장 알림 채널(${id})을 찾지 못했어요`);
-    return 0;
-  }
-  try {
-    await channel.send({ embeds: [buildStageEmbed(event)], allowed_mentions: { parse: [] } });
-    return 1;
-  } catch (error) {
-    log(`[clip] 멤버 등장 알림 실패 — ${error && error.message ? error.message : error}`);
-    return 0;
-  }
 }
 
 /** 아침 요약 — 어제 방송을 멤버별로 묶어 임베드 최대 5개. */

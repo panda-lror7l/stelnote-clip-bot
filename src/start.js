@@ -12,7 +12,7 @@ import { createStore } from "./store.js";
 import { createCollector } from "./collector.js";
 import { createHttpServer } from "./http.js";
 import { runBackfill } from "./backfill.js";
-import { notifySession, runDigestForGuild, notifyRealtime, notifyStage, guildWantsMember } from "./notify.js";
+import { notifySession, runDigestForGuild, notifyRealtime, guildWantsMember } from "./notify.js";
 import { linkSessionMessages, linkFinished } from "./vodlink.js";
 import { modeSendsDigest, modeSendsRealtime } from "./modes.js";
 import { startDiscordBot } from "./discord.js";
@@ -55,16 +55,6 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
       if (!client) return null;
       return notifyRealtime({ client, store, event, log }).then((sent) => {
         if (sent) log(`[clip] 실시간 알림 ${event.member.name} → ${sent}곳`);
-        return sent;
-      });
-    },
-    // 🎤 콘서트 무대·멤버 등장 — 세션 타임라인에는 항상 태그로 남고,
-    // STAGE_ALERT_CHANNEL_ID 를 정해 둔 개인/테스트 채널에만 조용히 알림을 보낸다(공개 서버 전체로 안 보냄).
-    onStage: (event) => {
-      const channelId = config.stage && config.stage.alertChannelId;
-      if (!client || !channelId) return null;
-      return notifyStage({ client, event, channelId, log }).then((sent) => {
-        if (sent) log(`[clip] 🎤 멤버 등장 알림 ${event.memberName} → 개인 채널`);
         return sent;
       });
     },

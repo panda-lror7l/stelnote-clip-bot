@@ -12,9 +12,6 @@ import { buildLiveStats, liveRow, windowSummary, MAX_WINDOWS } from "./livestats
 import { checkRealtime, REALTIME_DEFAULTS, REALTIME_TRIGGER_LABELS } from "./realtime.js";
 import { normalizeSensitivity, sensitivityConfig, SENSITIVITY_DEFAULT } from "./sensitivity.js";
 import { extractKeywords, cleanKeywords, pruneTexts, KEYWORD_WINDOW_MS } from "./keywords.js";
-import { OFFICIAL_MEMBER, inConcertWindow } from "./concert.js";
-import { findMember } from "./members.js";
-import { createStageDetector, STAGE_DEFAULTS } from "./stage.js";
 
 export const POLL_MS = 60 * 1000;
 export const WINDOW_SEC = 10;
@@ -43,8 +40,6 @@ export function createCollector({
   // 없으면 예전처럼 wantsRealtime(memberId) 가 참이면 보통(normal) 하나로 본다.
   realtimeLevels = null,
   onRealtime = null,
-  // 콘서트 당일 공식 채널에서 멤버 이름 언급이 몰리면 불리는 콜백(타임라인 태그·개인 채널 알림)
-  onStage = null,
 } = {}) {
   const members = Array.isArray(config.members) ? config.members : [];
   const pollMs = Number(config.pollMs) || POLL_MS;
@@ -52,43 +47,24 @@ export function createCollector({
   const connectRetryMs = Number(config.connectRetryMs) || CONNECT_RETRY_MS;
   const fireOptions = { ...FIRE_DEFAULTS, windowSec, ...(config.fire || {}) };
   const realtimeOptions = { ...REALTIME_DEFAULTS, windowSec, ...(config.realtime || {}) };
-  const stageOptions = { ...STAGE_DEFAULTS, ...(config.stage || {}) };
-
-  const newState = (member) => ({
-    member,
-    live: null,
-    session: null,
-    socket: null,
-    timer: null,
-    detector: null,
-    bucket: null,
-    // 최근 20초 안의 채팅 원문을 인기 단어를 셀 때만 잠깐 들고 있는다(디스크에는 저장하지 않는다).
-    texts: [],
-    stats: { windows: [], startedAt: 0 },
-    retryAt: 0,
-    connecting: false,
-    lastError: "",
-    // 🎤 콘서트 무대 감지 — 공식 채널에만 쓴다.
-    stage: null,
-    lastStage: null,
-    lastStageAt: 0,
-  });
 
   const states = new Map();
-  for (const member of members) states.set(member.id, newState(member));
-  // 콘서트 당일(2026-12-20)에만 감시하는 공식 치지직 채널 — 시간대 밖이면 pollOne 이 거를고 쉰다.
-  const concertMember = { ...OFFICIAL_MEMBER };
-  if (!states.has(concertMember.id)) states.set(concertMember.id, newState(concertMember));
-
-  /** 지금 감시 대상인 상태인지 — 공식 채널은 콘서트 시간대에만. */
-  function isActive(state, at = now()) {
-    if (!state || !state.member) return false;
-    if (state.member.concert) return inConcertWindow(at);
-    return true;
-  }
-
-  function activeCount(at = now()) {
-    return [...states.values()].filter((state) => isActive(state, at)).length;
+  for (const member of members) {
+    states.set(member.id, {
+      member,
+      live: null,
+      session: null,
+      socket: null,
+      timer: null,
+      detector: null,
+      bucket: null,
+      // 최근 20초 안의 채팅 원문을 인기 단어를 셀 때만 잠깐 들고 있는다(디스크에는 저장하지 않는다).
+      texts: [],
+      stats: { windows: [], startedAt: 0 },
+      retryAt: 0,
+      connecting: false,
+      lastError: "",
+    });
   }
 
   let pollTimer = null;
@@ -116,9 +92,6 @@ export function createCollector({
     state.bucket = null;
     state.texts = [];
     state.stats = { windows: [], startedAt: 0 };
-    state.stage = null;
-    state.lastStage = null;
-    state.lastStageAt = 0;
   }
 
   /** 방송이 끝났거나 새 방송으로 바뀌었을 때 — 세션을 닫는다. */
@@ -156,33 +129,6 @@ export function createCollector({
     // 인기 단어 — 최근 20초 버퍼에서 불용어를 빼고 가장 많이 보인 낱말 최대 3개.
     state.texts = pruneTexts(state.texts, at, { windowMs: KEYWORD_WINDOW_MS });
     const keywords = extractKeywords(state.texts);
-    // 🎤 콘서트 무대 감지 — 공식 채널에서만, 같은 멤버는 쿨다운 동안 한 번.
-    const stageEvents = state.stage ? state.stage.flush(at) : [];
-    for (const event of stageEvents) {
-      const name = memberNameOf(event.memberId);
-      event.memberName = name;
-      state.lastStage = event;
-      state.lastStageAt = at;
-      const savedStage = typeof store.addStage === "function" ? store.addStage(state.session.id, event) : null;
-      if (savedStage) {
-        log(
-          `[clip] 🎤 멤버 등장 — ${name} · 최근 ${Math.round(stageOptions.windowMs / 1000)}초 ${event.mentions}회 언급`
-        );
-      }
-      if (typeof onStage === "function") {
-        try {
-          const result = onStage({ ...event, member: state.member, session: state.session, live: state.live });
-          if (result && typeof result.catch === "function") {
-            result.catch((error) => log(`[clip] 멤버 등장 알림 실패 — ${error && error.message ? error.message : error}`));
-          }
-        } catch (error) {
-          log(`[clip] 멤버 등장 알림 실패 — ${error && error.message ? error.message : error}`);
-        }
-      }
-    }
-    // 방금(또는 90초 안에) 무대에 오른 멤버 — 이번 화력 피크·실시간 알림에 [멤버 등장] 태그로 붙입니다.
-    const activeStage =
-      stageEvents[0] || (state.lastStage && state.lastStageAt && at - state.lastStageAt <= 90 * 1000 ? state.lastStage : null);
     // 방종 요약 스파크라인용 — 방송 전체의 1분 칸 채팅 수.
     if (openAt && typeof store.recordFlow === "function") {
       const offsetSec = Math.max(0, Math.floor((at - openAt) / 1000));
@@ -192,20 +138,13 @@ export function createCollector({
     let saved = null;
     if (peak) {
       // 감지기가 놓쳤더라도 저장 단계에서 한 번 더 막는다(방송 시작 10분 안쪽 구간은 후보가 아니다).
-      const annotated = activeStage ? { ...peak, stageName: activeStage.memberName } : peak;
-      saved = store.addPeak(state.session.id, annotated, { warmupSec: warmupSecOf(fireOptions.warmupMs) });
+      saved = store.addPeak(state.session.id, peak, { warmupSec: warmupSecOf(fireOptions.warmupMs) });
       if (saved) {
         log(`[clip] ⚡ ${state.member.name} ${peak.reason} · +${Math.floor((at - openAt) / 1000)}초`);
       }
     }
-    realtimeAlert(state, at, keywords, activeStage);
+    realtimeAlert(state, at, keywords);
     return saved;
-  }
-
-  /** 멤버 id -> 표시 이름(공식 채널·15명 전부). */
-  function memberNameOf(memberId) {
-    const found = findMember(memberId);
-    return found ? found.name : String(memberId || "");
   }
 
   /** 구독 서버들의 민감도 목록. */
@@ -220,7 +159,7 @@ export function createCollector({
   }
 
   /** 생방 중 지금 숫자가 기준을 넘으면 한 번 알린다(같은 방송은 쿨타임 동안 가만히). */
-  function realtimeAlert(state, at, keywords = [], stage = null) {
+  function realtimeAlert(state, at, keywords = []) {
     if (!state.session || !state.stats) return null;
     const levels = realtimeLevelsFor(state.member.id, at);
     if (!levels.length) return null;
@@ -251,7 +190,7 @@ export function createCollector({
         member: state.member,
         session: state.session,
         live: state.live,
-        summary: { ...hit, keywords: words, ...(stage ? { stage: { memberId: stage.memberId, memberName: stage.memberName } } : {}) },
+        summary: { ...hit, keywords: words },
         at,
         sensitivity: level,
       };
@@ -293,8 +232,6 @@ export function createCollector({
         state.texts.push({ at: now(), text });
         if (state.texts.length > 4000) state.texts.splice(0, state.texts.length - 4000);
       }
-      // 🎤 공식 채널 채팅이면 멤버 이름·애칭 언급도 센다(원문은 저장하지 않음).
-      if (text && state.stage) state.stage.record(text, now());
     }
   }
 
@@ -319,9 +256,6 @@ export function createCollector({
       state.bucket = emptyBucket();
       state.texts = [];
       state.stats = { windows: [], startedAt: now() };
-      state.stage = state.member && state.member.concert ? createStageDetector(stageOptions) : null;
-      state.lastStage = null;
-      state.lastStageAt = 0;
       state.lastError = "";
 
       state.socket = openChatImpl({
@@ -356,11 +290,6 @@ export function createCollector({
   }
 
   async function pollOne(state) {
-    // 콘서트 시간대가 아니면 공식 채널은 쉬고, 혹시 열려 있던 세션은 닫는다.
-    if (!isActive(state)) {
-      if (state.session || store.activeSession(state.member.id)) finishSession(state, "concert_over");
-      return;
-    }
     let status = null;
     try {
       status = await fetchLiveStatus(state.member.channelId, { fetchImpl });
@@ -417,7 +346,7 @@ export function createCollector({
       return false;
     }
     stopped = false;
-    log(`[clip] ${activeCount()}명 감시 시작 · ${Math.round(pollMs / 1000)}초마다 확인`);
+    log(`[clip] ${members.length}명 감시 시작 · ${Math.round(pollMs / 1000)}초마다 확인`);
     tick();
     pollTimer = setInterval(pollAll, pollMs);
     if (typeof pollTimer.unref === "function") pollTimer.unref();
@@ -465,11 +394,10 @@ export function createCollector({
         })
       );
     }
-    return buildLiveStats({ rows, monitored: activeCount(at), now: at, windowSec });
+    return buildLiveStats({ rows, monitored: members.length, now: at, windowSec });
   }
 
   function status() {
-    const at = now();
     return {
       running: !stopped,
       polling,
@@ -477,17 +405,15 @@ export function createCollector({
       lastPollAt,
       lastPollError,
       live: liveMembers(),
-      members: [...states.values()]
-        .filter((state) => isActive(state, at))
-        .map((state) => ({
-          id: state.member.id,
-          name: state.member.name,
-          connected: !!state.session,
-          title: (state.session && state.session.title) || (state.live && state.live.title) || "",
-          viewers: Number((state.live && state.live.viewers) || 0),
-          peaks: state.detector ? state.detector.state().peaks : 0,
-          error: state.lastError,
-        })),
+      members: [...states.values()].map((state) => ({
+        id: state.member.id,
+        name: state.member.name,
+        connected: !!state.session,
+        title: (state.session && state.session.title) || (state.live && state.live.title) || "",
+        viewers: Number((state.live && state.live.viewers) || 0),
+        peaks: state.detector ? state.detector.state().peaks : 0,
+        error: state.lastError,
+      })),
     };
   }
 

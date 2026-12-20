@@ -23,7 +23,6 @@ export const MAX_REALTIME_MESSAGES = 20;
 /** 다시보기가 붙은 뒤 이 시간이 지난 세션은 버튼을 달러 돌아보지 않는다. */
 export const VOD_LINK_HOURS = 72;
 /** 1분 칸 화력 흐름을 세션당 최대 이만큼 남긴다(12시간). 그 뒤는 마지막 칸에 합칩니다. */
-export const MAX_STAGES = 30;
 export const MAX_FLOW_BUCKETS = 720;
 export const FLOW_STEP_SEC = 60;
 
@@ -411,8 +410,6 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       // 방송 전체의 1분 칸 채팅 수 — 방종 요약의 스파크라인에 쓴다.
       flow: [],
       flowStepSec: FLOW_STEP_SEC,
-      // 🎤 콘서트 무대·멤버 등장 감지 시점 — 타임라인·하이라이트에 [멤버 등장: OOO] 로 붙는다.
-      stages: [],
       createdAt: now(),
     };
     sessions.unshift(session);
@@ -452,7 +449,6 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
       questionShare: Number(peak.questionShare) || 0,
       score: Number(peak.score) || Number(peak.count) || 0,
       keywords: Array.isArray(peak.keywords) ? peak.keywords.map(String).slice(0, 3) : [],
-      stageName: peak.stageName ? String(peak.stageName).slice(0, 60) : "",
     };
     session.peaks.push(row);
     session.peaks.sort((a, b) => b.score - a.score || b.ratio - a.ratio);
@@ -461,31 +457,6 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     settings.counters.peaks += 1;
     touchSessions();
     touchSettings();
-    return row;
-  }
-
-  /**
-   * 🎤 무대·멤버 등장 이벤트 하나를 세션에 남긴다(최근 MAX_STAGES개).
-   * 같은 멤버가 30초 안에 또 찍히면 중복으로 쌓지 않는다.
-   */
-  function addStage(sessionId, stage) {
-    const session = getSession(sessionId);
-    if (!session || !stage) return null;
-    if (!Array.isArray(session.stages)) session.stages = [];
-    const offsetSec = Math.max(0, Math.floor((Number(stage.at) - Number(session.openAt)) / 1000));
-    const memberId = String(stage.memberId || "");
-    if (session.stages.some((row) => row.memberId === memberId && Math.abs(Number(row.offsetSec) - offsetSec) < 30)) return null;
-    const row = {
-      at: Number(stage.at) || now(),
-      offsetSec,
-      memberId,
-      memberName: String(stage.memberName || "").slice(0, 60),
-      mentions: Math.max(0, Math.floor(Number(stage.mentions) || 0)),
-    };
-    session.stages.push(row);
-    session.stages.sort((a, b) => Number(a.offsetSec) - Number(b.offsetSec));
-    if (session.stages.length > MAX_STAGES) session.stages.splice(0, session.stages.length - MAX_STAGES);
-    touchSessions();
     return row;
   }
 
@@ -733,7 +704,6 @@ export function createStore({ dir, log = () => {}, now = Date.now, flushMs = 200
     getSession,
     activeSession,
     addPeak,
-    addStage,
     prunePeaks,
     endSession,
     pendingBackfill,
