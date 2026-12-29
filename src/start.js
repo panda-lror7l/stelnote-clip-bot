@@ -188,7 +188,7 @@ export function startClipBot({ env = process.env, log = defaultLog, fetchImpl, o
   if (config.discordToken) {
     try {
       // 로그인은 뒤에서 계속 시도한다 — 네트워크가 끊겨도 수집·상태 서버는 먼저 돌아간다.
-      client = startDiscordBot({ store, collector, config, log, state: botState, presenceProvider, maintenance });
+      client = startDiscordBot({ store, collector, config, log, env, state: botState, presenceProvider, maintenance });
     } catch (error) {
       client = null;
       log(`[discord] 봇을 켜지 못했어요 — ${error && error.message ? error.message : error}`);
