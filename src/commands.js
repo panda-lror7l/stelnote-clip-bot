@@ -21,6 +21,7 @@ import { MENTION_CHOICES, MENTION_DEFAULT, normalizeMentionType, describeMention
 import { describeQuiet, normalizeQuietHours, QUIET_OFF } from "./quiet.js";
 import { bestPeak } from "./peaks.js";
 import { packLinkRows } from "./vodlink.js";
+import { clipTagBadge } from "./tagBadge.js";
 
 // `/하이라이트 보기` 가 훑을 최근 세션 수. 저장된 방송이 이보다 많아도 하이라이트가 있는
 // 방송은 사실상 여기 안에 들어온다(한 번에 500개를 넘게 쌓이지 않는다).
@@ -464,7 +465,8 @@ export function describeRecent(sessions, { memberId = "", limit = 10, sort = "la
   }
   return picked
     .map(({ session, peak, member }) => {
-      return `**${member ? member.name : session.memberName}** · ${oneLine(session.title || "방송", 60)} · [${stamp(
+      const badge = clipTagBadge(session.title || "");
+      return `**${member ? member.name : session.memberName}** · ${badge ? `${badge} · ` : ""}${oneLine(session.title || "방송", 60)} · [${stamp(
         peak.offsetSec
       )}](${videoUrl(session.videoNo, peak.offsetSec)}) · ${peak.reason}`;
     })

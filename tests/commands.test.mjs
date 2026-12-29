@@ -89,6 +89,16 @@ test("최근 목록 문구 — 시점 링크가 들어간다", () => {
   assert.match(describeRecent([]), /아직 저장된 하이라이트가 없어요/);
 });
 
+test("최근 목록 — 분류되는 제목에만 주제 배지를 붙인다", () => {
+  const tagged = { ...doneSession(40000001), title: "마인크래프트 저챗" };
+  const plain = doneSession(40000002);
+  const text = describeRecent([tagged, plain]);
+  const [first, second] = text.split("\n");
+  assert.match(first, /^\*\*아라하시 타비\*\* · 🎮 게임 · 마인크래프트 저챗 · /);
+  assert.match(second, /^\*\*아라하시 타비\*\* · 끝난 방송 40000002 · /);
+  assert.equal(second.includes("게임"), false, "기타 제목에는 배지가 없다");
+});
+
 test("상태 문구", () => {
   const store = {
     stats: () => ({ sessions: 3, withVideo: 2, guilds: 1 }),

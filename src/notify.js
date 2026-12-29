@@ -16,6 +16,7 @@ import { cleanKeywords } from "./keywords.js";
 import { sessionSparkline } from "./sparkline.js";
 import { sessionButtonRow } from "./vodlink.js";
 import { bestPeak } from "./peaks.js";
+import { clipTagBadge } from "./tagBadge.js";
 
 const MAX_EMBEDS = 5;
 
@@ -35,8 +36,9 @@ export function buildHighlightEmbed(member, session, { top = 5 } = {}) {
   const spark = sessionSparkline(session);
   const head = lines.join("\n") || "채팅이 크게 터진 구간을 찾지 못했어요.";
   const description = spark ? `${head}\n\n📈 채팅 흐름\n\`${spark}\`` : head;
+  const badge = clipTagBadge(session.title || "");
   return {
-    author: { name: `${member.name} · 하이라이트` },
+    author: { name: `${member.name} · 하이라이트${badge ? ` · ${badge}` : ""}` },
     title: oneLine(session.title || "제목 없는 방송", 240),
     url: videoUrl(session.videoNo, peaks.length ? peaks[0].offsetSec : 0),
     color: colorInt(member.color),
@@ -87,9 +89,10 @@ export function buildRealtimeEmbed(member, { session, summary = {}, now = Date.n
   const keywords = cleanKeywords(summary.keywords);
   if (keywords.length) lines.push(`💬 주요 반응 · ${keywords.join(" · ")}`);
   if (elapsedSec) lines.push(`· 방송 시작 후 ${humanDuration(elapsedSec)}`);
+  const badge = clipTagBadge((session && session.title) || "");
 
   return {
-    author: { name: `${member.name} · 지금 하이라이트` },
+    author: { name: `${member.name} · 지금 하이라이트${badge ? ` · ${badge}` : ""}` },
     title: oneLine((session && session.title) || "방송 중", 240),
     url: `https://chzzk.naver.com/live/${member.channelId}`,
     color: colorInt(member.color),

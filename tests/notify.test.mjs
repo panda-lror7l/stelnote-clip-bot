@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildHighlightEmbed, buildSessionPayload, buildDigestPayload, guildWantsMember } from "../src/notify.js";
+import {
+  buildHighlightEmbed,
+  buildRealtimeEmbed,
+  buildSessionPayload,
+  buildDigestPayload,
+  guildWantsMember,
+} from "../src/notify.js";
 
 const member = { id: "tabi", name: "아라하시 타비", color: "#a9e5ff" };
 
@@ -34,6 +40,30 @@ test("방송 임베드 — 피크마다 그 시점 링크", () => {
 test("피크가 없으면 문구로 채운다", () => {
   const embed = buildHighlightEmbed(member, { ...session, peaks: [] });
   assert.match(embed.description, /찾지 못했어요/);
+});
+
+test("임베드 주제 배지 — 분류되는 제목에만 author 뒤에 붙는다", () => {
+  const tagged = buildHighlightEmbed(member, { ...session, title: "마인크래프트 저챗" });
+  assert.equal(tagged.author.name, "아라하시 타비 · 하이라이트 · 🎮 게임");
+  assert.equal(tagged.title, "마인크래프트 저챗", "제목은 그대로 둔다");
+  assert.equal(tagged.description, buildHighlightEmbed(member, session).description, "피크 목록·설명 줄은 그대로");
+
+  const plain = buildHighlightEmbed(member, session);
+  assert.equal(plain.author.name, "아라하시 타비 · 하이라이트", "기타는 배지를 붙이지 않는다");
+
+  const realtimeTagged = buildRealtimeEmbed(member, {
+    session: { ...session, title: "노래방에서 신곡 부르기" },
+    summary: { ratio: 2.1, perMin: 80, trigger: "spike" },
+    now: session.openAt + 600_000,
+  });
+  assert.equal(realtimeTagged.author.name, "아라하시 타비 · 지금 하이라이트 · 🎵 노래");
+
+  const realtimePlain = buildRealtimeEmbed(member, {
+    session,
+    summary: { ratio: 2.1, perMin: 80, trigger: "spike" },
+    now: session.openAt + 600_000,
+  });
+  assert.equal(realtimePlain.author.name, "아라하시 타비 · 지금 하이라이트");
 });
 
 test("보낼 본문 — 멘션 알림 없음", () => {
