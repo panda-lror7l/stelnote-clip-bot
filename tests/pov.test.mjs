@@ -1,0 +1,1004 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { commandDefinitions } from "../src/commands.js";
+import { registerCommands } from "../src/discord.js";
+import {
+  STATUS_LABELS,
+  computeAllTargets,
+  computeShift,
+  eventCoversDate,
+  findEventsForMemberOnDate,
+  findEventsOnDate,
+  formatTime,
+  kstDateKey,
+  parseDate,
+  parseTime,
+  partsOf,
+  shiftBack,
+} from "../src/pov/calc.js";
+import { isFixtureEvent, loadPovEvents, realEventsOnly } from "../src/pov/data.js";
+import {
+  POV_COMMAND,
+  POV_COMMAND_NAME,
+  POV_GUILD_COMMANDS,
+  guildCommandDefinitions,
+  povEnabled,
+  shortName,
+} from "../src/pov/command.js";
+import {
+  POV_MESSAGES,
+  buildSharePayload,
+  handlePovComponent,
+  handlePovInteraction,
+  handlePovModal,
+  isPovChatCommand,
+  isPovComponentInteraction,
+  povCommand,
+} from "../src/pov/handler.js";
+import { POV_SESSION_TTL_MS, createPovSessionStore } from "../src/pov/sessions.js";
+
+const USER = { id: "111111111111111111" };
+const OTHER = { id: "222222222222222222" };
+const TEST_GUILD = "900";
+const TEST_CHANNEL = "555";
+const NOW = Date.parse("2026-12-25T12:00:00.000Z");
+const FIXTURES = loadPovEvents({ env: { POV_FIXTURE: "1" } });
+const eventOf = (eventId) => FIXTURES.find((event) => event.eventId === eventId);
+const newSessions = () => createPovSessionStore({ autoSweep: false });
+
+function povEnv(extra = {}) {
+  return { ENABLE_POV: "1", POV_FIXTURE: "1", ...extra };
+}
+
+function makeInteraction(kind, data = {}, { userId = USER.id, guildId = TEST_GUILD, channelId = TEST_CHANNEL, channel = null } = {}) {
+  const record = { reply: [], update: [], showModal: [] };
+  const interaction = {
+    user: { id: userId },
+    guildId,
+    channelId,
+    channel,
+    record,
+    replied: false,
+    deferred: false,
+    isRepliable: () => true,
+    isButton: () => kind === "button",
+    isStringSelectMenu: () => kind === "select",
+    isAnySelectMenu: () => kind === "select",
+    isModalSubmit: () => kind === "modal",
+    isChatInputCommand: () => kind === "command",
+    async reply(payload) {
+      record.reply.push(payload);
+      this.replied = true;
+      return payload;
+    },
+    async update(payload) {
+      record.update.push(payload);
+      this.replied = true;
+      return payload;
+    },
+    async showModal(modal) {
+      record.showModal.push(modal);
+      return modal;
+    },
+  };
+  if (kind === "command") {
+    interaction.commandName = data.commandName || POV_COMMAND_NAME;
+    const options = data.options || {};
+    interaction.options = {
+      getString: (name) => (Object.prototype.hasOwnProperty.call(options, name) ? String(options[name]) : null),
+    };
+  }
+  if (kind === "button" || kind === "select") {
+    interaction.customId = data.customId;
+    interaction.values = kind === "select" ? data.values || [] : undefined;
+  }
+  if (kind === "modal") {
+    interaction.customId = data.customId;
+    const values = data.values || {};
+    interaction.fields = {
+      getTextInputValue: (name) => (Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined),
+    };
+  }
+  return interaction;
+}
+
+async function runCommand(options, sessions = newSessions(), extra = {}) {
+  const interaction = makeInteraction("command", { options }, extra);
+  await povCommand({
+    interaction,
+    env: povEnv(extra.env),
+    now: extra.now == null ? NOW : extra.now,
+    loadEvents: extra.loadEvents,
+    sessions,
+  });
+  return interaction;
+}
+
+async function runComponent(customId, sessions, { userId = USER.id, values, channel = null, env = {}, now = NOW, loadEvents } = {}) {
+  const kind = Array.isArray(values) ? "select" : "button";
+  const interaction = makeInteraction(kind, { customId, values: values || [] }, { userId, channel });
+  await handlePovComponent({ interaction, env: povEnv(env), now, loadEvents, sessions });
+  return interaction;
+}
+
+async function runModal(customId, value, sessions, { userId = USER.id, env = {}, now = NOW, loadEvents } = {}) {
+  const interaction = makeInteraction("modal", { customId, values: { 시간: value } }, { userId });
+  await handlePovModal({ interaction, env: povEnv(env), now, loadEvents, sessions });
+  return interaction;
+}
+
+const replyOf = (interaction) => interaction.record.reply[0] || null;
+const updateOf = (interaction) => interaction.record.update[0] || null;
+const allComponents = (data) => ((data && data.components) || []).flatMap((row) => row.components || []);
+const buttonsOf = (data) => allComponents(data).filter((component) => component.type === 2);
+const selectsOf = (data) => allComponents(data).filter((component) => component.type === 3);
+const linkUrls = (data) => buttonsOf(data).filter((button) => button.style === 5).map((button) => button.url);
+const customIds = (data) => allComponents(data).map((component) => component.custom_id).filter(Boolean);
+const textOf = (payload) => {
+  const data = payload || {};
+  const embeds = (data.embeds || [])
+    .map((embed) =>
+      [embed.title || "", embed.description || "", ...(embed.fields || []).map((field) => `${field.name}: ${field.value}`)].join("\n")
+    )
+    .join("\n");
+  return [data.content || "", embeds].join("\n");
+};
+const sessionIdOf = (data, action) => {
+  const hit = customIds(data).find((id) => id.startsWith(`pov:${action}:`));
+  return hit ? hit.split(":")[2] : "";
+};
+
+function fakeChannel({ fail = null } = {}) {
+  const sent = [];
+  return {
+    sent,
+    async send(payload) {
+      if (fail) throw fail;
+      sent.push(payload);
+      return { id: "msg-1" };
+    },
+  };
+}
+
+// ---- 데이터·격리 ----
+
+test("예시 합방은 POV_FIXTURE=1 일 때만 읽히고, 실제 목록에는 demo- ID 가 남지 않는다", () => {
+  const realOnly = loadPovEvents({ env: {} });
+  assert.deepEqual(realOnly, []);
+  assert.equal(realOnly.some((event) => event.eventId === "demo-1225"), false);
+
+  const withFixtures = loadPovEvents({ env: { POV_FIXTURE: "1" } });
+  const demo = withFixtures.find((event) => event.eventId === "demo-1225");
+  assert.ok(demo, "예시 합방");
+  assert.equal(demo.fixture, true);
+  assert.deepEqual(
+    demo.views.map((view) => [view.member, view.videoId, view.anchor, view.duration]),
+    [
+      ["tabi", "101", 1800, 9000],
+      ["lize", "102", 900, 8100],
+    ]
+  );
+  assert.deepEqual(demo.scenes, [{ title: "게임 시작", delta: 0 }]);
+
+  assert.equal(isFixtureEvent(demo), true);
+  assert.equal(isFixtureEvent({ eventId: "demo-other" }), true);
+  assert.equal(isFixtureEvent({ eventId: "2026-1225-tabi-lize" }), false);
+  const mixed = realEventsOnly([
+    { eventId: "demo-1225", fixture: true },
+    { eventId: "real-1", title: "실제" },
+    { eventId: "real-2", fixture: true },
+  ]);
+  assert.deepEqual(mixed.map((event) => event.eventId), ["real-1"]);
+});
+
+test("기능이 꺼져 있으면 예시 데이터가 설정돼 있어도 /다른시점 이 동작하지 않는다", async () => {
+  const sessions = newSessions();
+  const off = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } });
+  await povCommand({ interaction: off, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  assert.equal(replyOf(off).flags, undefined);
+  assert.equal(replyOf(off).ephemeral, true);
+  assert.equal(replyOf(off).content, POV_MESSAGES.OFF);
+
+  const noFixture = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions, {
+    env: { POV_FIXTURE: "" },
+  });
+  assert.equal(replyOf(noFixture).content, POV_MESSAGES.NO_EVENT);
+  assert.equal(sessions.size(), 0, "세션도 만들지 않는다");
+});
+
+// ---- 명령 정의·회귀 ----
+
+test("/다른시점 은 전역 commandDefinitions() 가 아니라 테스트 서버 전용 목록에만 있다", () => {
+  const globalNames = commandDefinitions().map((command) => command.name);
+  assert.equal(globalNames.includes("다른시점"), false, "전역 등록 목록 불변");
+  assert.deepEqual(globalNames, ["하이라이트", "봇", "대시보드", "제보"]);
+  assert.deepEqual(POV_GUILD_COMMANDS, [POV_COMMAND]);
+  assert.equal(POV_COMMAND.name, "다른시점");
+  assert.equal(POV_COMMAND.type, 1);
+  const byName = Object.fromEntries(POV_COMMAND.options.map((option) => [option.name, option]));
+  assert.deepEqual(Object.keys(byName), ["날짜", "멤버", "시간", "대상"]);
+  assert.equal(byName["날짜"].required, true);
+  assert.equal(byName["멤버"].required, true);
+  assert.equal(byName["시간"].required, false);
+  assert.equal(byName["대상"].required, false);
+  assert.equal(byName["멤버"].choices.length, 15);
+  assert.equal(byName["멤버"].choices.find((choice) => choice.value === "tabi").name, "아라하시 타비");
+  assert.equal(shortName("tabi"), "타비");
+  assert.equal(shortName("lize"), "리제");
+  assert.ok(POV_COMMAND.description.length <= 100);
+});
+
+test("guildCommandDefinitions — ENABLE_POV=1 이고 POV_GUILD_ID 인 그 서버에만 /다른시점을 더한다", () => {
+  const names = (list) => list.map((command) => command.name);
+  assert.deepEqual(names(guildCommandDefinitions("900", {})), ["하이라이트", "봇", "대시보드", "제보"]);
+  assert.deepEqual(
+    names(guildCommandDefinitions("900", { ENABLE_POV: "1", POV_GUILD_ID: "900" })),
+    ["하이라이트", "봇", "대시보드", "제보", "다른시점"]
+  );
+  assert.deepEqual(
+    names(guildCommandDefinitions("901", { ENABLE_POV: "1", POV_GUILD_ID: "900" })),
+    ["하이라이트", "봇", "대시보드", "제보"],
+    "다른 서버에는 들어가지 않는다"
+  );
+  assert.deepEqual(
+    names(guildCommandDefinitions("900", { ENABLE_POV: "1" })),
+    ["하이라이트", "봇", "대시보드", "제보"],
+    "POV_GUILD_ID 가 없으면 어느 서버에도 넣지 않는다"
+  );
+  assert.equal(povEnabled({ ENABLE_POV: "1" }), true);
+  assert.equal(povEnabled({ ENABLE_POV: "true" }), false);
+  assert.equal(povEnabled({}), false);
+});
+
+test("registerCommands — POV_GUILD_ID 인 서버에만 /다른시점을 등록하고 나머지는 기본 4개만 유지한다", async () => {
+  const sets = new Map();
+  const makeGuild = (id, name) => ({
+    id,
+    name,
+    commands: {
+      async set(list) {
+        sets.set(id, list.map((command) => command.name));
+      },
+    },
+  });
+  const fakeClient = {
+    guilds: { cache: new Map([["900", makeGuild("900", "테스트 서버")], ["901", makeGuild("901", "다른 서버")]]) },
+  };
+  const quiet = () => {};
+
+  await registerCommands(fakeClient, quiet, { ENABLE_POV: "1", POV_GUILD_ID: "900" });
+  assert.deepEqual(sets.get("900"), ["하이라이트", "봇", "대시보드", "제보", "다른시점"]);
+  assert.deepEqual(sets.get("901"), ["하이라이트", "봇", "대시보드", "제보"]);
+
+  await registerCommands(fakeClient, quiet, { ENABLE_POV: "1" });
+  assert.deepEqual(sets.get("900"), ["하이라이트", "봇", "대시보드", "제보"]);
+
+  await registerCommands(fakeClient, quiet, { ENABLE_POV: "0", POV_GUILD_ID: "900" });
+  assert.deepEqual(sets.get("900"), ["하이라이트", "봇", "대시보드", "제보"]);
+});
+
+// ---- 라우터 ----
+
+test("라우터 — isPovChatCommand·isPovComponentInteraction 이 /다른시점 과 pov: 식별자만 잡는다", () => {
+  const cmd = makeInteraction("command", { commandName: "다른시점" });
+  assert.equal(isPovChatCommand(cmd), true);
+  assert.equal(isPovChatCommand(makeInteraction("command", { commandName: "하이라이트" })), false);
+  assert.equal(isPovChatCommand(makeInteraction("button", { customId: "pov:back:abc" })), false);
+
+  assert.equal(isPovComponentInteraction(makeInteraction("button", { customId: "pov:back:abc" })), true);
+  assert.equal(isPovComponentInteraction(makeInteraction("select", { customId: "pov:target:abc", values: ["lize"] })), true);
+  assert.equal(isPovComponentInteraction(makeInteraction("modal", { customId: "pov:time_modal:abc" })), true);
+  assert.equal(isPovComponentInteraction(makeInteraction("button", { customId: "reply_report:clip:123" })), false);
+  assert.equal(isPovComponentInteraction(makeInteraction("button", { customId: "clip_timeline:abc" })), false);
+  assert.equal(isPovComponentInteraction(makeInteraction("command", { commandName: "다른시점" })), false);
+  assert.equal(isPovComponentInteraction(null), false);
+});
+
+test("라우터 — 기능이 꺼져 있으면 /다른시점 도 pov: 버튼·입력 창도 작동하지 않는다", async () => {
+  const sessions = newSessions();
+  const command = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } });
+  await handlePovInteraction({ interaction: command, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  assert.equal(replyOf(command).content, POV_MESSAGES.OFF);
+  assert.equal(replyOf(command).ephemeral, true);
+
+  const button = makeInteraction("button", { customId: "pov:back:abc" });
+  await handlePovInteraction({ interaction: button, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  assert.equal(replyOf(button).content, POV_MESSAGES.OFF);
+
+  const modal = makeInteraction("modal", { customId: "pov:time_modal:abc", values: { 시간: "01:23:45" } });
+  await handlePovInteraction({ interaction: modal, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  assert.equal(replyOf(modal).content, POV_MESSAGES.OFF);
+  assert.equal(sessions.size(), 0);
+});
+
+test("라우터 — handlePovInteraction 이 명령·버튼·입력 창을 종류별로 처리한다", async () => {
+  const sessions = newSessions();
+  const env = povEnv();
+
+  const command = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" } });
+  await handlePovInteraction({ interaction: command, env, now: NOW, sessions });
+  assert.match(replyOf(command).content, /타비 01:23:45 → 리제 01:08:45/);
+  const sid = sessionIdOf(replyOf(command), "back");
+
+  const back = makeInteraction("button", { customId: `pov:back:${sid}` });
+  await handlePovInteraction({ interaction: back, env, now: NOW, sessions });
+  assert.match(textOf(updateOf(back)), /타비 01:23:35 → 리제 01:08:35/);
+
+  const modal = makeInteraction("modal", { customId: `pov:time_modal:${sid}`, values: { 시간: "01:23:45" } });
+  await handlePovInteraction({ interaction: modal, env, now: NOW, sessions });
+  assert.match(textOf(updateOf(modal)), /타비 01:23:45 → 리제 01:08:45/);
+});
+
+// ---- 입력 검증 ----
+
+test("날짜·시간 형식과 달력 날짜를 검증한다", () => {
+  assert.equal(parseDate("2026.12.25").key, "2026.12.25");
+  assert.equal(parseDate("2026.02.30"), null, "없는 날짜");
+  assert.equal(parseDate("2026.13.01"), null);
+  assert.equal(parseDate("2026.2.5"), null);
+  assert.equal(parseDate("20261225"), null);
+  assert.equal(parseTime("01:23:45"), 5025);
+  assert.equal(parseTime("00:00:00"), 0);
+  assert.equal(parseTime("23:59:59"), 86399);
+  assert.equal(parseTime("01:60:00"), null);
+  assert.equal(parseTime("24:00:00"), null);
+  assert.equal(parseTime("1:23:45"), null);
+  assert.equal(formatTime(5025), "01:23:45");
+  assert.equal(formatTime(0), "00:00:00");
+  assert.equal(formatTime(-1), "--:--:--");
+});
+
+test("잘못된 날짜·시간이면 세션을 만들지 않고 본인에게만 안내한다", async () => {
+  const sessions = newSessions();
+  const badDate = await runCommand({ 날짜: "2026.02.30", 멤버: "tabi", 시간: "01:23:45" }, sessions);
+  assert.equal(replyOf(badDate).ephemeral, true);
+  assert.equal(replyOf(badDate).content, POV_MESSAGES.BAD_DATE_CALENDAR);
+
+  const badFormat = await runCommand({ 날짜: "2026-12-25", 멤버: "tabi" }, sessions);
+  assert.equal(replyOf(badFormat).content, POV_MESSAGES.BAD_DATE_FORMAT);
+
+  const badTime = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:60:00" }, sessions);
+  assert.equal(replyOf(badTime).content, POV_MESSAGES.BAD_TIME_RANGE);
+
+  const badTimeFormat = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "1:23" }, sessions);
+  assert.equal(replyOf(badTimeFormat).content, POV_MESSAGES.BAD_TIME_FORMAT);
+
+  const unknown = await runCommand({ 날짜: "2026.12.25", 멤버: "nobody" }, sessions);
+  assert.equal(replyOf(unknown).content, POV_MESSAGES.UNKNOWN_MEMBER);
+
+  const same = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 대상: "tabi" }, sessions);
+  assert.equal(replyOf(same).content, POV_MESSAGES.SAME_MEMBER);
+
+  const guildOnly = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } }, { guildId: "" });
+  await povCommand({ interaction: guildOnly, env: povEnv(), now: NOW, sessions });
+  assert.equal(replyOf(guildOnly).content, POV_MESSAGES.GUILD_ONLY);
+
+  assert.equal(sessions.size(), 0);
+});
+
+// ---- 자정 넘김·날짜 조회 ----
+
+test("자정을 넘긴 합방은 양일 검색에서 각각 한 번만 보인다", () => {
+  assert.equal(kstDateKey("2026-12-28T23:00:00+09:00"), "2026.12.28");
+  assert.equal(kstDateKey("2026-12-29T02:00:00+09:00"), "2026.12.29");
+  assert.equal(kstDateKey("2026-12-28T15:30:00Z"), "2026.12.29", "UTC 입력도 한국 시간으로");
+
+  const midnight = eventOf("demo-midnight");
+  assert.equal(eventCoversDate(midnight, "2026.12.28"), true);
+  assert.equal(eventCoversDate(midnight, "2026.12.29"), true);
+  assert.equal(eventCoversDate(midnight, "2026.12.30"), false);
+  assert.equal(eventCoversDate(midnight, "2026.12.27"), false);
+
+  const day1 = findEventsOnDate(FIXTURES, "2026.12.28");
+  const day2 = findEventsOnDate(FIXTURES, "2026.12.29");
+  assert.deepEqual(day1.map((event) => event.eventId), ["demo-midnight"]);
+  assert.deepEqual(day2.map((event) => event.eventId), ["demo-midnight"]);
+  assert.equal(findEventsForMemberOnDate(FIXTURES, "2026.12.28", "tabi").length, 1);
+  assert.equal(findEventsForMemberOnDate(FIXTURES, "2026.12.29", "tabi").length, 1);
+
+  // 같은 eventId 가 두 번 들어가도 날짜 목록에는 한 번만
+  const doubled = findEventsOnDate([midnight, { ...midnight }], "2026.12.29");
+  assert.equal(doubled.length, 1);
+});
+
+test("자정 넘긴 날짜로도 /다른시점 이 결과를 찾는다", async () => {
+  const sessions = newSessions();
+  const nextDay = await runCommand({ 날짜: "2026.12.29", 멤버: "tabi", 시간: "00:10:00", 대상: "lize" }, sessions);
+  assert.match(replyOf(nextDay).content, /타비 00:10:00 → 리제 00:05:00/);
+  assert.deepEqual(linkUrls(replyOf(nextDay)), ["https://chzzk.naver.com/video/132?currentTime=300"]);
+
+  const firstDay = await runCommand({ 날짜: "2026.12.28", 멤버: "tabi", 시간: "00:10:00", 대상: "lize" }, sessions);
+  assert.match(replyOf(firstDay).content, /타비 00:10:00 → 리제 00:05:00/);
+});
+
+// ---- 정상 변환·역변환·10초 전 ----
+
+test("정상 변환과 역변환이 정수 초로 돌아온다 (01:23:45 ↔ 01:08:45)", () => {
+  const demo = eventOf("demo-1225");
+  const forward = computeShift({ event: demo, sourceMember: "tabi", sourceSec: 5025, targetMember: "lize" });
+  assert.equal(forward.targetSec, 4125);
+  assert.equal(forward.targetTime, "01:08:45");
+  assert.equal(forward.status, "verified");
+  assert.equal(forward.statusLabel, "보정 완료");
+  assert.equal(forward.link, "https://chzzk.naver.com/video/102?currentTime=4125");
+
+  const backward = computeShift({ event: demo, sourceMember: "lize", sourceSec: 4125, targetMember: "tabi" });
+  assert.equal(backward.targetSec, 5025);
+  assert.equal(backward.targetTime, "01:23:45");
+  assert.equal(backward.link, "https://chzzk.naver.com/video/101?currentTime=5025");
+
+  // 기준점 그대로도 같은 장면으로 이어진다
+  const atAnchor = computeShift({ event: demo, sourceMember: "tabi", sourceSec: 1800, targetMember: "lize" });
+  assert.equal(atAnchor.targetSec, 900);
+  assert.equal(atAnchor.targetTime, "00:15:00");
+});
+
+test("명령 한 번으로 결과를 보여 주고, [10초 전] 은 다시 계산한다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "타비", 시간: "01:23:45", 대상: "리제" }, sessions);
+  const data = replyOf(first);
+  assert.equal(data.ephemeral, true, "본인만 보기");
+  assert.match(data.content, /^타비 01:23:45 → 리제 01:08:45/);
+  assert.match(textOf(data), /같은 장면을 찾았어요\. 자동으로 이동하지 않으면 01:08:45부터 재생해 주세요\./);
+  assert.match(textOf(data), /보정 상태: 보정 완료/);
+  assert.match(textOf(data), /기준 영상: 아라하시 타비 · 01:23:45/);
+  assert.match(textOf(data), /대상: 아카네 리제 · 01:08:45/);
+  assert.deepEqual(linkUrls(data), ["https://chzzk.naver.com/video/102?currentTime=4125"]);
+
+  const labels = buttonsOf(data).map((button) => button.label);
+  assert.deepEqual(labels, ["리제 다시보기 열기", "10초 전", "시점 변경", "채널에 공유"]);
+  for (const id of customIds(data)) {
+    if (id) assert.equal(id.startsWith("pov:"), true, `모든 식별자는 pov: — ${id}`);
+  }
+
+  const sid = sessionIdOf(data, "back");
+  const back = await runComponent(`pov:back:${sid}`, sessions);
+  const nextData = updateOf(back);
+  assert.ok(nextData, "결과 메시지를 그대로 고친다");
+  assert.match(textOf(nextData), /타비 01:23:35 → 리제 01:08:35/);
+  assert.deepEqual(linkUrls(nextData), ["https://chzzk.naver.com/video/102?currentTime=4115"]);
+  assert.equal(sessions.get(sid, NOW).sourceSec, 5015);
+
+  // 시점 변경 → 대상 선택 화면
+  const change = await runComponent(`pov:change:${sid}`, sessions);
+  const changeData = updateOf(change);
+  const targetSelect = selectsOf(changeData).find((select) => select.custom_id === `pov:target:${sid}`);
+  assert.ok(targetSelect);
+  assert.deepEqual(targetSelect.options.map((option) => option.value), ["lize"]);
+  assert.ok(buttonsOf(changeData).some((button) => button.custom_id === `pov:all:${sid}` && button.label === "전체 보기"));
+  assert.equal(sessions.get(sid, NOW).targetMember, null);
+});
+
+test("[10초 전] 이 영상 시작보다 앞이면 거절한다", async () => {
+  assert.equal(shiftBack(10), 0);
+  assert.equal(shiftBack(9), null);
+  assert.equal(shiftBack(5), null);
+  assert.equal(shiftBack(null), null);
+
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "00:00:05", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+  const tooEarly = await runComponent(`pov:back:${sid}`, sessions);
+  assert.equal(replyOf(tooEarly).content, POV_MESSAGES.BACK_TOO_EARLY);
+  assert.equal(replyOf(tooEarly).ephemeral, true);
+  assert.equal(sessions.get(sid, NOW).sourceSec, 5, "시간은 그대로");
+
+  // 경계: 00:00:10 에서 10초 전은 00:00:00
+  const sessions2 = newSessions();
+  const atTen = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "00:00:10", 대상: "lize" }, sessions2);
+  const sid2 = sessionIdOf(replyOf(atTen), "back");
+  const toZero = await runComponent(`pov:back:${sid2}`, sessions2);
+  assert.ok(updateOf(toZero));
+  assert.equal(sessions2.get(sid2, NOW).sourceSec, 0);
+});
+
+// ---- 시간 생략·주요 장면·입력 창 ----
+
+test("시간을 생략하면 '어느 장면을 볼까요?' 와 장면·시간 입력을 보여 준다", async () => {
+  const sessions = newSessions();
+  const picker = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi" }, sessions);
+  const data = replyOf(picker);
+  assert.equal(data.ephemeral, true);
+  assert.match(data.content, /^어느 장면을 볼까요\?/);
+  const buttons = buttonsOf(data);
+  const scene = buttons.find((button) => button.label === "게임 시작");
+  assert.ok(scene, "등록된 주요 장면 버튼");
+  assert.match(scene.custom_id, /^pov:scene:/);
+  assert.ok(buttons.some((button) => button.label === "시간 입력" && /^pov:time:/.test(button.custom_id)));
+
+  // 장면을 고르면 저장된 기준점으로 계산 → 다음은 대상 선택
+  const sid = scene.custom_id.split(":")[2];
+  const afterScene = await runComponent(scene.custom_id, sessions);
+  assert.match(textOf(updateOf(afterScene)), /어느 멤버의 시점으로 볼까요/);
+  const targetSelect = selectsOf(updateOf(afterScene)).find((select) => select.custom_id === `pov:target:${sid}`);
+  assert.deepEqual(targetSelect.options.map((option) => option.value), ["lize"]);
+
+  const chosen = await runComponent(`pov:target:${sid}`, sessions, { values: ["lize"] });
+  assert.match(textOf(updateOf(chosen)), /타비 00:30:00 → 리제 00:15:00/);
+  assert.deepEqual(linkUrls(updateOf(chosen)), ["https://chzzk.naver.com/video/102?currentTime=900"]);
+
+  // 장면에 대상까지 이미 있으면 장면 클릭 한 번으로 결과
+  const sessions2 = newSessions();
+  const withTarget = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 대상: "lize" }, sessions2);
+  const sceneButton = buttonsOf(replyOf(withTarget)).find((button) => button.label === "게임 시작");
+  const direct = await runComponent(sceneButton.custom_id, sessions2);
+  assert.match(textOf(updateOf(direct)), /타비 00:30:00 → 리제 00:15:00/);
+  assert.match(textOf(updateOf(direct)), /보정 상태: 보정 완료/);
+});
+
+test("[시간 입력] 버튼은 바로 입력 창을 열고, 제출하면 검증 뒤 계산한다", async () => {
+  const sessions = newSessions();
+  const picker = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 대상: "lize" }, sessions);
+  const timeButton = buttonsOf(replyOf(picker)).find((button) => button.label === "시간 입력");
+  const sid = timeButton.custom_id.split(":")[2];
+
+  const modalOpen = await runComponent(timeButton.custom_id, sessions);
+  assert.equal(modalOpen.record.showModal.length, 1, "모달 열기");
+  assert.equal(modalOpen.record.reply.length, 0);
+  const modal = modalOpen.record.showModal[0].toJSON();
+  assert.equal(modal.custom_id, `pov:time_modal:${sid}`);
+  const input = modal.components[0].components[0];
+  assert.equal(input.custom_id, "시간");
+  assert.match(input.label, /HH:MM:SS/);
+  assert.equal(input.min_length, 8);
+  assert.equal(input.max_length, 8);
+
+  const bad = await runModal(`pov:time_modal:${sid}`, "01:60:00", sessions);
+  assert.equal(replyOf(bad).ephemeral, true);
+  assert.equal(replyOf(bad).content, POV_MESSAGES.BAD_TIME_RANGE);
+  assert.equal(sessions.get(sid, NOW).sourceSec, null, "잘못된 시간은 저장하지 않는다");
+
+  const good = await runModal(`pov:time_modal:${sid}`, "01:23:45", sessions);
+  assert.match(textOf(updateOf(good)), /타비 01:23:45 → 리제 01:08:45/);
+  assert.deepEqual(linkUrls(updateOf(good)), ["https://chzzk.naver.com/video/102?currentTime=4125"]);
+});
+
+test("같은 날 합방이 여러 개면 먼저 제목·날짜·시각·참가자로 고르게 한다", async () => {
+  const sessions = newSessions();
+  const picker = await runCommand({ 날짜: "2026.12.20", 멤버: "tabi", 시간: "01:00:00" }, sessions);
+  const data = replyOf(picker);
+  const select = selectsOf(data).find((candidate) => /^pov:event:/.test(candidate.custom_id));
+  assert.ok(select, "합방 선택 상자");
+  assert.deepEqual(select.options.map((option) => option.value), ["demo-1220-a", "demo-1220-b"]);
+  assert.equal(select.options[0].label, "테스트 합방 A");
+  assert.match(select.options[0].description, /2026\.12\.20 19:00~21:00 · 타비, 리제/);
+  assert.match(select.options[1].description, /타비, 히나/);
+  const sid = select.custom_id.split(":")[2];
+  assert.equal(sessions.get(sid, NOW).eventId, null);
+
+  const chosen = await runComponent(select.custom_id, sessions, { values: ["demo-1220-a"] });
+  assert.match(textOf(updateOf(chosen)), /어느 멤버의 시점으로 볼까요/);
+  const targetSelect = selectsOf(updateOf(chosen)).find((candidate) => candidate.custom_id === `pov:target:${sid}`);
+  assert.deepEqual(targetSelect.options.map((option) => option.value), ["lize"]);
+
+  const result = await runComponent(`pov:target:${sid}`, sessions, { values: ["lize"] });
+  assert.match(textOf(updateOf(result)), /타비 01:00:00 → 리제 00:55:00/);
+  assert.deepEqual(linkUrls(updateOf(result)), ["https://chzzk.naver.com/video/112?currentTime=3300"]);
+});
+
+// ---- 경계값 ----
+
+test("경계값 — 00:15:00 은 00:00:00, 00:14:59 는 구간 없음, 영상 길이와 같은 초도 거절", () => {
+  const demo = eventOf("demo-1225");
+  const zero = computeShift({ event: demo, sourceMember: "tabi", sourceSec: 900, targetMember: "lize" });
+  assert.equal(zero.targetSec, 0);
+  assert.equal(zero.targetTime, "00:00:00");
+  assert.equal(zero.link, "https://chzzk.naver.com/video/102?currentTime=0");
+
+  const under = computeShift({ event: demo, sourceMember: "tabi", sourceSec: 899, targetMember: "lize" });
+  assert.equal(under.targetSec, null);
+  assert.equal(under.ok, false);
+  assert.equal(under.reason, "out_of_range");
+  assert.equal(under.link, null);
+
+  const atEnd = computeShift({ event: demo, sourceMember: "tabi", sourceSec: 9000, targetMember: "lize" });
+  assert.equal(atEnd.targetSec, null);
+  assert.equal(atEnd.reason, "out_of_range");
+
+  const boundary = eventOf("demo-boundary");
+  assert.equal(computeShift({ event: boundary, sourceMember: "tabi", sourceSec: 900, targetMember: "lize" }).targetSec, 0);
+  assert.equal(computeShift({ event: boundary, sourceMember: "tabi", sourceSec: 1900, targetMember: "lize" }).reason, "out_of_range");
+  assert.equal(computeShift({ event: boundary, sourceMember: "tabi", sourceSec: 3600, targetMember: "lize" }).reason, "out_of_range");
+});
+
+test("경계 밖이면 '해당 구간 없음' 만 보여 주고 링크·공유 버튼을 만들지 않는다", async () => {
+  const sessions = newSessions();
+  const under = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "00:14:59", 대상: "lize" }, sessions);
+  assert.match(replyOf(under).content, /타비 00:14:59 → 리제 해당 구간 없음/);
+  assert.match(textOf(replyOf(under)), /해당 구간 없음/);
+  assert.deepEqual(linkUrls(replyOf(under)), []);
+  assert.equal(buttonsOf(replyOf(under)).some((button) => button.label === "채널에 공유"), false);
+
+  const atEnd = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "02:30:00", 대상: "lize" }, sessions);
+  assert.match(textOf(replyOf(atEnd)), /해당 구간 없음/);
+  assert.deepEqual(linkUrls(replyOf(atEnd)), []);
+
+  const upper = await runCommand({ 날짜: "2026.12.26", 멤버: "tabi", 시간: "00:31:40", 대상: "lize" }, sessions);
+  assert.match(textOf(replyOf(upper)), /해당 구간 없음/);
+  assert.deepEqual(linkUrls(replyOf(upper)), []);
+
+  const edge = await runCommand({ 날짜: "2026.12.26", 멤버: "tabi", 시간: "00:15:00", 대상: "lize" }, sessions);
+  assert.match(textOf(replyOf(edge)), /타비 00:15:00 → 리제 00:00:00/);
+  assert.deepEqual(linkUrls(replyOf(edge)), ["https://chzzk.naver.com/video/302?currentTime=0"]);
+});
+
+// ---- 예외 처리: 비공개·삭제·미참여·분할 누락·보정 상태 ----
+
+test("예외 대상은 링크를 만들지 않는다 — 비공개·삭제·미참여·누락 구간·예상·보정 대기", () => {
+  const edge = eventOf("demo-edge");
+
+  const normal = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "lize", part: 1 });
+  assert.equal(normal.targetSec, 600);
+  assert.equal(normal.link, "https://chzzk.naver.com/video/211?currentTime=600");
+
+  const deleted = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "hina", part: 1 });
+  assert.equal(deleted.reason, "deleted");
+  assert.equal(deleted.link, null);
+
+  const priv = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "mashiro", part: 1 });
+  assert.equal(priv.reason, "private");
+  assert.equal(priv.link, null);
+
+  const estimated = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "nana", part: 1 });
+  assert.equal(estimated.status, "estimated");
+  assert.equal(estimated.statusLabel, "예상 시점");
+  assert.equal(estimated.targetSec, 800);
+  assert.equal(estimated.link, null);
+
+  const pending = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "rin", part: 1 });
+  assert.equal(pending.reason, "pending");
+  assert.equal(pending.targetSec, null);
+  assert.equal(pending.statusLabel, "보정 대기");
+  assert.equal(pending.link, null);
+
+  const stranger = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "yuni", part: 1 });
+  assert.equal(stranger.reason, "not_participant");
+  assert.equal(stranger.targetSec, null);
+  assert.equal(stranger.link, null);
+
+  // 분할 영상: 같은 회차 안에서만. 리제는 1회차만 등록돼 있어 2회차는 구간 없음
+  const part2 = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 300, targetMember: "lize", part: 2 });
+  assert.equal(part2.reason, "missing_segment");
+  assert.equal(part2.targetSec, null);
+  assert.equal(part2.link, null);
+
+  const part2Self = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 300, targetMember: "riko", part: 2 });
+  assert.equal(part2Self.reason, "missing_segment");
+  assert.equal(part2Self.link, null);
+
+  // 같은 시간이라도 1회차로 보면 연결된다
+  const part1 = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "riko", part: 1 });
+  assert.equal(part1.targetSec, 600);
+  assert.equal(part1.link, "https://chzzk.naver.com/video/261?currentTime=600");
+});
+
+test("결과 화면도 예외별 안내 문구만 바꾸고 링크·공유는 만들지 않는다", async () => {
+  const sessions = newSessions();
+  for (const [target, pattern] of [
+    ["hina", /삭제돼 링크를 만들지 않았어요/],
+    ["mashiro", /비공개라 링크를 만들지 않았어요/],
+    ["nana", /예상 시점/],
+    ["rin", /아직 보정 전이에요/],
+    ["yuni", /참여하지 않았어요/],
+  ]) {
+    const result = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: target }, sessions);
+    const data = replyOf(result);
+    assert.equal(data.ephemeral, true);
+    assert.match(textOf(data), pattern, target);
+    assert.deepEqual(linkUrls(data), [], `${target} 링크 없음`);
+    assert.equal(buttonsOf(data).some((button) => button.label === "채널에 공유"), false);
+  }
+  const estimated = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: "nana" }, sessions);
+  assert.match(textOf(replyOf(estimated)), /보정 상태: 예상 시점/);
+  assert.match(textOf(replyOf(estimated)), /나나 00:13:20/);
+  const pending = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: "rin" }, sessions);
+  assert.match(textOf(replyOf(pending)), /보정 상태: 보정 대기/);
+});
+
+test("분할 영상은 회차를 고르게 하고, 고른 회차 안에서만 계산한다", async () => {
+  const sessions = newSessions();
+  const picker = await runCommand({ 날짜: "2026.12.27", 멤버: "tabi" }, sessions);
+  const partSelect = selectsOf(replyOf(picker)).find((select) => /^pov:part:/.test(select.custom_id));
+  assert.ok(partSelect, "회차 선택 상자");
+  assert.deepEqual(partSelect.options.map((option) => option.value), ["1", "2"]);
+  assert.match(partSelect.options[0].label, /1회차 · 00:00:00~00:29:59/);
+  assert.equal(partSelect.options[1].description, "보정 완료");
+  const sid = partSelect.custom_id.split(":")[2];
+
+  const afterPart = await runComponent(partSelect.custom_id, sessions, { values: ["2"] });
+  assert.match(updateOf(afterPart).content, /어느 장면을 볼까요\?/);
+  assert.equal(sessions.get(sid, NOW).part, 2);
+
+  const sceneButton = buttonsOf(updateOf(afterPart)).find((button) => button.label === "게임 시작");
+  const toTarget = await runComponent(sceneButton.custom_id, sessions);
+  const targetSelect = selectsOf(updateOf(toTarget)).find((select) => select.custom_id === `pov:target:${sid}`);
+  assert.ok(targetSelect.options.some((option) => option.value === "lize"));
+  // 2회차 기준점 00:05:00 이 저장된다
+  assert.equal(sessions.get(sid, NOW).sourceSec, 300);
+
+  const lize = await runComponent(`pov:target:${sid}`, sessions, { values: ["lize"] });
+  assert.match(textOf(updateOf(lize)), /해당 구간 없음/);
+  assert.deepEqual(linkUrls(updateOf(lize)), []);
+
+  // 1회차를 고르면 같은 장면이 이어진다
+  const sessions1 = newSessions();
+  const picker1 = await runCommand({ 날짜: "2026.12.27", 멤버: "tabi", 시간: "00:15:00" }, sessions1);
+  const partSelect1 = selectsOf(replyOf(picker1)).find((select) => /^pov:part:/.test(select.custom_id));
+  const sid1 = partSelect1.custom_id.split(":")[2];
+  const afterPart1 = await runComponent(partSelect1.custom_id, sessions1, { values: ["1"] });
+  const target1 = selectsOf(updateOf(afterPart1)).find((select) => select.custom_id === `pov:target:${sid1}`);
+  const result1 = await runComponent(target1.custom_id, sessions1, { values: ["lize"] });
+  assert.match(textOf(updateOf(result1)), /타비 00:15:00 → 리제 00:10:00/);
+  assert.deepEqual(linkUrls(updateOf(result1)), ["https://chzzk.naver.com/video/211?currentTime=600"]);
+});
+
+// ---- 전체 보기 ----
+
+test("'전체 보기' 는 참여 멤버별 재생 시간·상태를 한 번에 보여 준다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00" }, sessions);
+  const targetSelect = selectsOf(replyOf(first)).find((select) => /^pov:target:/.test(select.custom_id));
+  assert.ok(targetSelect);
+  const sid = sessionIdOf(replyOf(first), "target");
+  const all = await runComponent(`pov:all:${sid}`, sessions);
+  const text = textOf(updateOf(all));
+  assert.match(text, /리제 — 00:10:00 \(보정 완료\)/);
+  assert.match(text, /히나 — 00:11:40 \(삭제됨\)/);
+  assert.match(text, /마시로 — 00:13:20 \(비공개\)/);
+  assert.match(text, /나나 — 00:13:20 \(예상 시점\)/);
+  assert.match(text, /린 — 보정 대기/);
+
+  const urls = linkUrls(updateOf(all));
+  assert.deepEqual(urls, ["https://chzzk.naver.com/video/411?currentTime=600"]);
+  assert.equal(sessions.get(sid, NOW).targetMember, "all");
+
+  // 전체 보기에서도 10초 전은 전부 다시 계산
+  const back = await runComponent(`pov:back:${sid}`, sessions);
+  assert.match(textOf(updateOf(back)), /리제 — 00:09:50 \(보정 완료\)/);
+  assert.match(textOf(updateOf(back)), /히나 — 00:11:30 \(삭제됨\)/);
+  assert.deepEqual(linkUrls(updateOf(back)), ["https://chzzk.naver.com/video/411?currentTime=590"]);
+});
+
+// ---- 공유 ----
+
+test("기본은 비공개 — [채널에 공유] 를 누른 경우에만 공개 메시지를 한 번 보낸다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+  assert.equal(sessions.get(sid, NOW).shared, false);
+
+  const channel = fakeChannel();
+  const shared = await runComponent(`pov:share:${sid}`, sessions, { channel });
+  const reply = replyOf(shared);
+  assert.equal(reply.ephemeral, true);
+  assert.equal(reply.content, POV_MESSAGES.SHARED);
+  assert.equal(channel.sent.length, 1);
+  const posted = channel.sent[0];
+  assert.match(posted.content, /타비 01:23:45 → 리제 01:08:45/);
+  assert.match(posted.embeds[0].description, /01:08:45/);
+  assert.deepEqual(posted.components[0].components.map((component) => component.url), [
+    "https://chzzk.naver.com/video/102?currentTime=4125",
+  ]);
+  assert.equal(posted.allowedMentions.parse.length, 0);
+  assert.equal(sessions.get(sid, NOW).shared, true);
+
+  // 같은 세션에서 다시 누르면 막는다
+  const again = await runComponent(`pov:share:${sid}`, sessions, { channel });
+  assert.equal(replyOf(again).content, POV_MESSAGES.ALREADY_SHARED);
+  assert.equal(channel.sent.length, 1, "두 번째는 올리지 않는다");
+});
+
+test("공유가 막히면 결과는 그대로 두고 본인에게만 사유를 알린다 — 권한 없음·일시 오류·공개 결과 없음", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+
+  const deniedChannel = fakeChannel({ fail: Object.assign(new Error("Missing Permissions"), { status: 403, code: 50013 }) });
+  const denied = await runComponent(`pov:share:${sid}`, sessions, { channel: deniedChannel });
+  assert.equal(replyOf(denied).ephemeral, true);
+  assert.equal(replyOf(denied).content, POV_MESSAGES.SHARE_FORBIDDEN);
+  assert.equal(deniedChannel.sent.length, 0);
+  assert.equal(sessions.get(sid, NOW).shared, false, "실패하면 다시 시도할 수 있다");
+
+  const brokenChannel = fakeChannel({ fail: new Error("network") });
+  const broken = await runComponent(`pov:share:${sid}`, sessions, { channel: brokenChannel });
+  assert.equal(replyOf(broken).content, POV_MESSAGES.SHARE_FAILED);
+  assert.equal(sessions.get(sid, NOW).shared, false);
+
+  // 채널을 못 찾아도 안내만 하고 세션은 다시 공유 가능 상태로 둔다
+  const noChannel = await runComponent(`pov:share:${sid}`, sessions, { channel: null });
+  assert.equal(replyOf(noChannel).content, POV_MESSAGES.SHARE_FAILED);
+  assert.equal(sessions.get(sid, NOW).shared, false);
+
+  // 공개 결과가 없는 대상(비공개)은 공유 자체를 막는다
+  const privateSessions = newSessions();
+  const privateStart = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: "mashiro" }, privateSessions);
+  const sid2 = sessionIdOf(replyOf(privateStart), "back");
+  const forbiddenChannel = fakeChannel({ fail: new Error("부르면 안 됨") });
+  const noShare = await runComponent(`pov:share:${sid2}`, privateSessions, { channel: forbiddenChannel });
+  assert.equal(replyOf(noShare).content, POV_MESSAGES.NOTHING_TO_SHARE);
+  assert.equal(forbiddenChannel.sent.length, 0);
+  assert.equal(
+    buildSharePayload({ event: eventOf("demo-exceptions"), session: privateSessions.get(sid2, NOW) }),
+    null
+  );
+});
+
+test("공유 메시지에는 공개·검수 완료 링크만 실린다", () => {
+  const edge = eventOf("demo-edge");
+  const payload = buildSharePayload({
+    event: edge,
+    session: { id: "s1", sourceMember: "tabi", sourceSec: 900, part: 1, targetMember: "all" },
+  });
+  assert.ok(payload);
+  const text = JSON.stringify(payload);
+  assert.equal(text.includes("231"), false, "비공개 영상 ID 없음");
+  assert.equal(text.includes("221"), false, "삭제 영상 ID 없음");
+  assert.equal(text.includes("241"), false, "예상 시점 영상 ID 없음");
+  assert.equal(text.includes("251"), false, "보정 대기 영상 ID 없음");
+  assert.match(payload.description || payload.embeds[0].description, /리제 — 00:10:00/);
+
+  // 전체 보기도 공개·검수 완료만 실린다
+  const all = computeAllTargets({ event: edge, sourceMember: "tabi", sourceSec: 900, part: 1 });
+  assert.deepEqual(
+    all.filter((result) => result.link).map((result) => result.targetMember),
+    ["lize", "riko"]
+  );
+});
+
+// ---- 권한·세션 만료·조회 실패 구분 ----
+
+test("다른 사람이 버튼을 누르면 막고 세션은 건드리지 않는다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+  const before = JSON.stringify(sessions.get(sid, NOW));
+
+  for (const customId of [`pov:back:${sid}`, `pov:change:${sid}`, `pov:share:${sid}`, `pov:all:${sid}`]) {
+    const blocked = await runComponent(customId, sessions, { userId: OTHER.id });
+    assert.equal(replyOf(blocked).ephemeral, true);
+    assert.equal(replyOf(blocked).content, POV_MESSAGES.NOT_YOURS);
+  }
+  const blockedModal = await runModal(`pov:time_modal:${sid}`, "01:23:45", sessions, { userId: OTHER.id });
+  assert.equal(replyOf(blockedModal).content, POV_MESSAGES.NOT_YOURS);
+  const blockedPick = await runComponent(`pov:time:${sid}`, sessions, { userId: OTHER.id });
+  assert.equal(replyOf(blockedPick).content, POV_MESSAGES.NOT_YOURS);
+
+  assert.equal(JSON.stringify(sessions.get(sid, NOW)), before, "세션 변경 없음");
+});
+
+test("만료되거나 없는 요청은 다시 실행하라고 안내한다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+
+  const expired = await runComponent(`pov:back:${sid}`, sessions, { now: NOW + 900 * 1000 + 1 });
+  assert.equal(replyOf(expired).content, POV_MESSAGES.EXPIRED);
+  assert.equal(sessions.size(), 0, "만료된 세션은 바로 지운다");
+
+  const missing = await runComponent("pov:back:deadbeef", sessions);
+  assert.equal(replyOf(missing).content, POV_MESSAGES.EXPIRED);
+
+  const sessions2 = newSessions();
+  const second = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions2);
+  const sid2 = sessionIdOf(replyOf(second), "back");
+  const unknownAction = await runComponent(`pov:unknown:${sid2}`, sessions2);
+  assert.equal(replyOf(unknownAction).content, POV_MESSAGES.NOT_FOUND);
+
+  const wrongModal = await runModal("pov:other_modal:abc", "01:23:45", sessions2);
+  assert.equal(replyOf(wrongModal).content, POV_MESSAGES.NOT_FOUND);
+});
+
+test("세션 저장소 — 15분이 지나면 get 이 null 이 되고 sweep 이 지운 세션 수를 돌려준다", () => {
+  assert.equal(POV_SESSION_TTL_MS, 900 * 1000);
+  const store = createPovSessionStore({ autoSweep: false });
+  store.save({ id: "a", expiresAt: NOW + 900 * 1000 });
+  store.save({ id: "b", expiresAt: NOW + 1000 });
+  assert.equal(store.size(), 2);
+  assert.equal(store.get("a", NOW + 899 * 1000).id, "a");
+  assert.equal(store.get("b", NOW + 1000), null, "만료 시각과 같으면 만료");
+  assert.equal(store.size(), 1);
+  assert.equal(store.get("a", NOW + 900 * 1000), null);
+  assert.equal(store.size(), 0);
+
+  store.save({ id: "live", expiresAt: NOW + 5000 });
+  store.save({ id: "old1", expiresAt: NOW + 1000 });
+  store.save({ id: "old2", expiresAt: NOW + 2000 });
+  assert.equal(store.sweep(NOW + 3000), 2);
+  assert.equal(store.size(), 1);
+  assert.equal(store.remove("live"), true);
+  assert.equal(store.size(), 0);
+
+  // 자동 정리가 꺼져 있어도 start()/stop() 으로 켜고 끌 수 있다
+  store.start();
+  store.stop();
+  store.clear();
+});
+
+test("세션 저장소 — 세션마다 만료 시각이 붙고 기본 저장소는 쓰이지 않는다", () => {
+  const store = createPovSessionStore({ autoSweep: false });
+  store.save({ id: "fresh" });
+  assert.equal(store.get("fresh", Date.now()).id, "fresh");
+  const second = createPovSessionStore({ autoSweep: false });
+  assert.equal(second.get("fresh"), null, "저장소끼리 섞이지 않는다");
+});
+
+test("자료가 없는 경우와 조회 실패를 구분한다", async () => {
+  const sessions = newSessions();
+  const none = await runCommand({ 날짜: "2026.12.01", 멤버: "tabi", 시간: "00:10:00" }, sessions);
+  assert.equal(replyOf(none).content, POV_MESSAGES.NO_EVENT);
+  assert.equal(replyOf(none).ephemeral, true);
+
+  const failed = await runCommand(
+    { 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45" },
+    sessions,
+    {
+      loadEvents: () => {
+        throw new Error("lookup failed");
+      },
+    }
+  );
+  assert.equal(replyOf(failed).content, POV_MESSAGES.LOOKUP_ERROR);
+  assert.notEqual(replyOf(failed).content, POV_MESSAGES.NO_EVENT);
+
+  // 버튼 처리 중 조회 실패도 같은 안내
+  const first = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "back");
+  const buttonFailed = await runComponent(`pov:back:${sid}`, sessions, {
+    loadEvents: () => {
+      throw new Error("lookup failed");
+    },
+  });
+  assert.equal(replyOf(buttonFailed).content, POV_MESSAGES.LOOKUP_ERROR);
+
+  // 입력 창 처리 중 조회 실패
+  const modalFailed = await runModal(`pov:time_modal:${sid}`, "01:23:45", sessions, {
+    loadEvents: () => {
+      throw new Error("lookup failed");
+    },
+  });
+  assert.equal(replyOf(modalFailed).content, POV_MESSAGES.LOOKUP_ERROR);
+});
+
+test("참여하지 않은 멤버의 선택과 없는 장면은 거절한다", async () => {
+  const sessions = newSessions();
+  const first = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00" }, sessions);
+  const sid = sessionIdOf(replyOf(first), "target");
+
+  const stranger = await runComponent(`pov:target:${sid}`, sessions, { values: ["yuni"] });
+  assert.equal(replyOf(stranger).content, POV_MESSAGES.NOT_PARTICIPANT);
+  assert.equal(sessions.get(sid, NOW).targetMember, null);
+
+  const self = await runComponent(`pov:target:${sid}`, sessions, { values: ["tabi"] });
+  assert.equal(replyOf(self).content, POV_MESSAGES.NOT_PARTICIPANT);
+
+  const badScene = await runComponent(`pov:scene:${sid}:99`, sessions);
+  assert.equal(replyOf(badScene).content, POV_MESSAGES.NOT_FOUND);
+
+  const badEvent = await runComponent(`pov:event:${sid}`, sessions, { values: ["demo-없는합방"] });
+  assert.equal(replyOf(badEvent).content, POV_MESSAGES.NOT_FOUND);
+
+  const badPart = await runComponent(`pov:part:${sid}`, sessions, { values: ["9"] });
+  assert.equal(replyOf(badPart).content, POV_MESSAGES.NOT_FOUND);
+});
+
+test("partsOf·상태 라벨 같은 순수 도우미가 그대로 동작한다", () => {
+  const view = {
+    member: "tabi",
+    segments: [
+      { part: 1, videoId: "201", anchor: 600, duration: 1800, published: true, status: "verified" },
+      { part: 2, videoId: "202", anchor: 300, duration: 1800, published: false, status: "estimated" },
+    ],
+  };
+  const parts = partsOf(view);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].part, 1);
+  assert.equal(parts[1].published, false);
+  assert.equal(parts[1].status, "estimated");
+  assert.deepEqual(partsOf(view), parts);
+  assert.equal(STATUS_LABELS.verified, "보정 완료");
+  assert.equal(STATUS_LABELS.estimated, "예상 시점");
+  assert.equal(STATUS_LABELS.pending, "보정 대기");
+  assert.equal(partsOf(null).length, 0);
+  assert.equal(partsOf({ member: "lize", videoId: "102", anchor: 900, duration: 8100, published: true, status: "verified" })[0].part, 1);
+});

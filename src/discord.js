@@ -11,13 +11,15 @@
 // 처음 붙을 때 이미 들어가 있던 서버는 '이미 알던 서버'로만 적고 참여 기록을 만들지 않습니다.
 
 import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
-import { commandDefinitions, handleCommand, memberSuggestions } from "./commands.js";
+import { handleCommand, memberSuggestions } from "./commands.js";
 import { handleDashboardReport, dashboardReportModal, handleReport } from "./report.js";
 import { REPLY_BUTTON_PREFIX, REPLY_MODAL_PREFIX, handleReplyButton, handleReplyModal } from "./reply.js";
 import { TIMELINE_BUTTON_PREFIX, handleTimelineButton } from "./timeline.js";
 import { DASHBOARD_NAME, dashboardMessage, REPORT_BUTTON_ID, REPORT_MODAL_ID } from "./dashboard.js";
 import { recordEvent } from "./events.js";
 import { maintenanceNoticeEmbed, replyIfUnderMaintenance } from "./maintenance.js";
+import { guildCommandDefinitions } from "./pov/command.js";
+import { handlePovInteraction, isPovChatCommand, isPovComponentInteraction } from "./pov/handler.js";
 
 export const DEFAULT_PRESENCE = "치지직 하이라이트 감시 중";
 /** 상태 메시지를 다시 밀어 주는 주기 — 상위 제어기(presence-control)가 바꾼 문구를 반영한다. */
@@ -230,6 +232,7 @@ export function startDiscordBot({
   presenceProvider = null,
   presenceRefreshMs = PRESENCE_REFRESH_MS,
   maintenance = null,
+  env = process.env,
 }) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   const token = config.discordToken;
@@ -279,7 +282,7 @@ export function startDiscordBot({
       log(`[discord] 서버 기준선을 적지 못했어요 — ${describe(error)}`);
     }
     if (orphans.length) remember(state, { prunedGuilds: orphans.length });
-    await registerCommands(ready, log);
+    await registerCommands(ready, log, env);
   });
 
   client.on(Events.GuildDelete, (guild) => {
@@ -297,7 +300,7 @@ export function startDiscordBot({
       log(`[discord] 서버 참여를 기록하지 못했어요 — ${describe(error)}`);
     }
     try {
-      await guild.commands.set(commandDefinitions());
+      await guild.commands.set(guildCommandDefinitions(guild.id, env));
       log(`[discord] ${guild.name} 명령어 등록`);
     } catch (error) {
       log(`[discord] ${guild.name} 명령어 등록 실패 — ${describe(error)}`);
@@ -314,6 +317,20 @@ export function startDiscordBot({
   );
 
   client.on(Events.InteractionCreate, async (interaction) => {
+    // /다른시점 — 버튼·선택 상자·입력 창 (식별자는 모두 pov: 로 시작)
+    if (isPovComponentInteraction(interaction)) {
+      try {
+        await handlePovInteraction({ interaction, env });
+      } catch (error) {
+        log(`[discord] 다른시점 처리 실패 — ${describe(error)}`);
+        if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+          await interaction
+            .reply({ content: "처리하다 문제가 생겼어요. 잠시 뒤 다시 불러 주세요.", ephemeral: true })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
     // [📩 개발자에게 제보하기] 버튼 → 제보 입력창 / 제보 카드의 [💬 답변하기] 버튼 → 답변 입력창
     if (interaction.isButton && interaction.isButton()) {
       if (interaction.customId.startsWith(`${REPLY_BUTTON_PREFIX}:`)) {
@@ -417,6 +434,19 @@ export function startDiscordBot({
     if (!interaction.isChatInputCommand()) return;
     // 점검 모드 — 개인 봇(tabi-my-bot) `/점검모드` 에 잠긴 커맨드는 실제 처리 전에 안내 임베드로 답한다.
     if (await replyIfUnderMaintenance({ interaction, maintenance, log })) return;
+    if (isPovChatCommand(interaction)) {
+      try {
+        await handlePovInteraction({ interaction, env });
+      } catch (error) {
+        log(`[discord] 다른시점 처리 실패 — ${describe(error)}`);
+        if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+          await interaction
+            .reply({ content: "처리하다 문제가 생겼어요. 잠시 뒤 다시 불러 주세요.", ephemeral: true })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
     if (interaction.commandName === DASHBOARD_NAME) {
       try {
         await interaction.deferReply();
@@ -569,11 +599,10 @@ export async function checkConnection({
 }
 
 /** 서버마다 명령어를 바로 등록한다(전역 등록은 반영까지 한 시간쯤 걸리고, 서버 명령과 이름이 겹쳐 목록에 두 번 보인다). */
-export async function registerCommands(client, log = () => {}) {
-  const body = commandDefinitions();
+export async function registerCommands(client, log = () => {}, env = process.env) {
   for (const guild of client.guilds.cache.values()) {
     try {
-      await guild.commands.set(body);
+      await guild.commands.set(guildCommandDefinitions(guild.id, env));
       log(`[discord] ${guild.name} 명령어 등록`);
     } catch (error) {
       log(`[discord] ${guild.name} 명령어 등록 실패 — ${describe(error)}`);
