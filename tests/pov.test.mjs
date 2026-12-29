@@ -17,6 +17,8 @@ import {
   partsOf,
   shiftBack,
 } from "../src/pov/calc.js";
+import FIXTURE_EVENTS from "../src/pov/fixtures.js";
+import REAL_EVENTS from "../src/data/pov-events.js";
 import { isFixtureEvent, loadPovEvents, realEventsOnly } from "../src/pov/data.js";
 import {
   POV_COMMAND,
@@ -43,7 +45,8 @@ const OTHER = { id: "222222222222222222" };
 const TEST_GUILD = "900";
 const TEST_CHANNEL = "555";
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
-const FIXTURES = loadPovEvents({ env: { POV_FIXTURE: "1" } });
+const FIXTURES = FIXTURE_EVENTS;
+const REAL = loadPovEvents({ env: {} });
 const eventOf = (eventId) => FIXTURES.find((event) => event.eventId === eventId);
 const newSessions = () => createPovSessionStore({ autoSweep: false });
 
@@ -109,7 +112,7 @@ async function runCommand(options, sessions = newSessions(), extra = {}) {
     interaction,
     env: povEnv(extra.env),
     now: extra.now == null ? NOW : extra.now,
-    loadEvents: extra.loadEvents,
+    loadEvents: extra.loadEvents ?? (() => FIXTURES),
     sessions,
   });
   return interaction;
@@ -118,13 +121,13 @@ async function runCommand(options, sessions = newSessions(), extra = {}) {
 async function runComponent(customId, sessions, { userId = USER.id, values, channel = null, env = {}, now = NOW, loadEvents } = {}) {
   const kind = Array.isArray(values) ? "select" : "button";
   const interaction = makeInteraction(kind, { customId, values: values || [] }, { userId, channel });
-  await handlePovComponent({ interaction, env: povEnv(env), now, loadEvents, sessions });
+  await handlePovComponent({ interaction, env: povEnv(env), now, loadEvents: loadEvents ?? (() => FIXTURES), sessions });
   return interaction;
 }
 
 async function runModal(customId, value, sessions, { userId = USER.id, env = {}, now = NOW, loadEvents } = {}) {
   const interaction = makeInteraction("modal", { customId, values: { 시간: value } }, { userId });
-  await handlePovModal({ interaction, env: povEnv(env), now, loadEvents, sessions });
+  await handlePovModal({ interaction, env: povEnv(env), now, loadEvents: loadEvents ?? (() => FIXTURES), sessions });
   return interaction;
 }
 
@@ -165,10 +168,14 @@ function fakeChannel({ fail = null } = {}) {
 
 test("예시 합방은 POV_FIXTURE=1 일 때만 읽히고, 실제 목록에는 demo- ID 가 남지 않는다", () => {
   const realOnly = loadPovEvents({ env: {} });
-  assert.deepEqual(realOnly, []);
+  assert.ok(realOnly.length > 0, "실제 목록이 들어 있다");
+  assert.deepEqual(realOnly, REAL);
+  assert.equal(realOnly.some((event) => event.eventId === "demo-" ) || realOnly.some((event) => event.eventId.startsWith("demo-")), false);
+  assert.equal(realOnly.some((event) => event.fixture === true), false);
   assert.equal(realOnly.some((event) => event.eventId === "demo-1225"), false);
 
   const withFixtures = loadPovEvents({ env: { POV_FIXTURE: "1" } });
+  assert.equal(withFixtures.length, FIXTURE_EVENTS.length + realOnly.length, "예시 + 실제 목록");
   const demo = withFixtures.find((event) => event.eventId === "demo-1225");
   assert.ok(demo, "예시 합방");
   assert.equal(demo.fixture, true);
@@ -192,16 +199,56 @@ test("예시 합방은 POV_FIXTURE=1 일 때만 읽히고, 실제 목록에는 d
   assert.deepEqual(mixed.map((event) => event.eventId), ["real-1"]);
 });
 
+test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 예상 시점(estimated)이다", () => {
+  assert.ok(REAL_EVENTS.length >= 100, `실제 합방 ${REAL_EVENTS.length}건`);
+  const ids = new Set();
+  for (const event of REAL_EVENTS) {
+    assert.equal(typeof event.eventId, "string");
+    assert.ok(event.eventId.length > 0 && !event.eventId.startsWith("demo-"), event.eventId);
+    assert.equal(ids.has(event.eventId), false, `중복 eventId ${event.eventId}`);
+    ids.add(event.eventId);
+    assert.ok(Number.isFinite(Date.parse(event.start)) && /[+-]\d{2}:\d{2}$/.test(event.start), `${event.eventId} start`);
+    assert.ok(Number.isFinite(Date.parse(event.end)) && /[+-]\d{2}:\d{2}$/.test(event.end), `${event.eventId} end`);
+    assert.ok(Date.parse(event.end) > Date.parse(event.start), `${event.eventId} 기간`);
+    assert.ok(Date.parse(event.start) >= Date.parse("2025-01-01T00:00:00+09:00"), `${event.eventId} 2025-01-01 이후`);
+    assert.ok(Array.isArray(event.views) && event.views.length >= 2, `${event.eventId} 참여자 2명 이상`);
+    const members = new Set();
+    const videoIds = new Set();
+    for (const view of event.views) {
+      assert.equal(members.has(view.member), false, `${event.eventId} 멤버 중복 ${view.member}`);
+      members.add(view.member);
+      assert.match(view.videoId, /^\d{1,20}$/, `${event.eventId} videoId`);
+      assert.equal(videoIds.has(view.videoId), false, `${event.eventId} videoId 중복`);
+      videoIds.add(view.videoId);
+      assert.ok(Number.isInteger(view.duration) && view.duration > 0, `${event.eventId} duration`);
+      assert.ok(Number.isInteger(view.anchor) && view.anchor >= 0 && view.anchor < view.duration, `${event.eventId} anchor 범위`);
+      assert.equal(view.published, true, `${event.eventId} 공개 영상`);
+      assert.equal(view.status, "estimated", `${event.eventId} 는 첫 프레임 기준 예상 시점만 등록`);
+    }
+    for (const scene of event.scenes || []) {
+      assert.equal(typeof scene.title, "string");
+      assert.ok(Number.isInteger(scene.delta));
+    }
+    // 예상 시점(estimated)은 링크를 만들지 않는다
+    const anyView = event.views[0];
+    const shifted = computeShift({ event, sourceMember: event.views[1].member, sourceSec: event.views[1].anchor, targetMember: anyView.member });
+    assert.equal(shifted.ok, true, `${event.eventId} 계산`);
+    assert.equal(shifted.status, "estimated");
+    assert.equal(shifted.link, null, `${event.eventId} estimated 는 링크 없음`);
+  }
+});
+
 test("기능이 꺼져 있으면 예시 데이터가 설정돼 있어도 /다른시점 이 동작하지 않는다", async () => {
   const sessions = newSessions();
   const off = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } });
-  await povCommand({ interaction: off, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  await povCommand({ interaction: off, env: { POV_FIXTURE: "1" }, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.equal(replyOf(off).flags, undefined);
   assert.equal(replyOf(off).ephemeral, true);
   assert.equal(replyOf(off).content, POV_MESSAGES.OFF);
 
-  const noFixture = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions, {
+  const noFixture = await runCommand({ 날짜: "2024.01.01", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions, {
     env: { POV_FIXTURE: "" },
+    loadEvents: loadPovEvents,
   });
   assert.equal(replyOf(noFixture).content, POV_MESSAGES.NO_EVENT);
   assert.equal(sessions.size(), 0, "세션도 만들지 않는다");
@@ -338,16 +385,16 @@ test("라우터 — isPovChatCommand·isPovComponentInteraction 이 /다른시�
 test("라우터 — 기능이 꺼져 있으면 /다른시점 도 pov: 버튼·입력 창도 작동하지 않는다", async () => {
   const sessions = newSessions();
   const command = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } });
-  await handlePovInteraction({ interaction: command, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  await handlePovInteraction({ interaction: command, env: { POV_FIXTURE: "1" }, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.equal(replyOf(command).content, POV_MESSAGES.OFF);
   assert.equal(replyOf(command).ephemeral, true);
 
   const button = makeInteraction("button", { customId: "pov:back:abc" });
-  await handlePovInteraction({ interaction: button, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  await handlePovInteraction({ interaction: button, env: { POV_FIXTURE: "1" }, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.equal(replyOf(button).content, POV_MESSAGES.OFF);
 
   const modal = makeInteraction("modal", { customId: "pov:time_modal:abc", values: { 시간: "01:23:45" } });
-  await handlePovInteraction({ interaction: modal, env: { POV_FIXTURE: "1" }, now: NOW, sessions });
+  await handlePovInteraction({ interaction: modal, env: { POV_FIXTURE: "1" }, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.equal(replyOf(modal).content, POV_MESSAGES.OFF);
   assert.equal(sessions.size(), 0);
 });
@@ -357,16 +404,16 @@ test("라우터 — handlePovInteraction 이 명령·버튼·입력 창을 종�
   const env = povEnv();
 
   const command = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" } });
-  await handlePovInteraction({ interaction: command, env, now: NOW, sessions });
+  await handlePovInteraction({ interaction: command, env, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.match(replyOf(command).content, /타비 01:23:45 → 리제 01:08:45/);
   const sid = sessionIdOf(replyOf(command), "back");
 
   const back = makeInteraction("button", { customId: `pov:back:${sid}` });
-  await handlePovInteraction({ interaction: back, env, now: NOW, sessions });
+  await handlePovInteraction({ interaction: back, env, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.match(textOf(updateOf(back)), /타비 01:23:35 → 리제 01:08:35/);
 
   const modal = makeInteraction("modal", { customId: `pov:time_modal:${sid}`, values: { 시간: "01:23:45" } });
-  await handlePovInteraction({ interaction: modal, env, now: NOW, sessions });
+  await handlePovInteraction({ interaction: modal, env, now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.match(textOf(updateOf(modal)), /타비 01:23:45 → 리제 01:08:45/);
 });
 
@@ -425,7 +472,7 @@ test("잘못된 날짜·시간이면 세션을 만들지 않고 본인에게만 
   assert.equal(replyOf(same).content, POV_MESSAGES.SAME_MEMBER);
 
   const guildOnly = makeInteraction("command", { options: { 날짜: "2026.12.25", 멤버: "tabi" } }, { guildId: "" });
-  await povCommand({ interaction: guildOnly, env: povEnv(), now: NOW, sessions });
+  await povCommand({ interaction: guildOnly, env: povEnv(), now: NOW, loadEvents: () => FIXTURES, sessions });
   assert.equal(replyOf(guildOnly).content, POV_MESSAGES.GUILD_ONLY);
 
   assert.equal(sessions.size(), 0);
