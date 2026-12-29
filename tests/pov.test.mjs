@@ -250,6 +250,18 @@ test("guildCommandDefinitions — ENABLE_POV=1 이고 POV_GUILD_ID 인 그 서�
   assert.equal(povEnabled({}), false);
 });
 
+test("guildCommandDefinitions — POV_GUILD_ID 를 쉼표로 여러 서버 넣으면 그 서버들에만 /다른시점을 더한다", () => {
+  const names = (list) => list.map((command) => command.name);
+  const base = ["하이라이트", "봇", "대시보드", "제보"];
+  const env = { ENABLE_POV: "1", POV_GUILD_ID: "900, 901" };
+  assert.deepEqual(names(guildCommandDefinitions("900", env)), [...base, "다른시점"]);
+  assert.deepEqual(names(guildCommandDefinitions("901", env)), [...base, "다른시점"]);
+  assert.deepEqual(names(guildCommandDefinitions("902", env)), base, "목록에 없는 서버에는 들어가지 않는다");
+  assert.deepEqual(names(guildCommandDefinitions("900", { ENABLE_POV: "1", POV_GUILD_ID: "901" })), base);
+  assert.deepEqual(names(guildCommandDefinitions("900", { ENABLE_POV: "0", POV_GUILD_ID: "900,901" })), base);
+  assert.deepEqual(names(guildCommandDefinitions("", { ENABLE_POV: "1", POV_GUILD_ID: "900,901" })), base);
+});
+
 test("registerCommands — POV_GUILD_ID 인 서버에만 /다른시점을 등록하고 나머지는 기본 4개만 유지한다", async () => {
   const sets = new Map();
   const makeGuild = (id, name) => ({
@@ -275,6 +287,32 @@ test("registerCommands — POV_GUILD_ID 인 서버에만 /다른시점을 등록
 
   await registerCommands(fakeClient, quiet, { ENABLE_POV: "0", POV_GUILD_ID: "900" });
   assert.deepEqual(sets.get("900"), ["하이라이트", "봇", "대시보드", "제보"]);
+});
+
+test("registerCommands — POV_GUILD_ID 쉼표 목록에 있는 서버들에만 /다른시점을 등록한다", async () => {
+  const sets = new Map();
+  const makeGuild = (id, name) => ({
+    id,
+    name,
+    commands: {
+      async set(list) {
+        sets.set(id, list.map((command) => command.name));
+      },
+    },
+  });
+  const fakeClient = {
+    guilds: {
+      cache: new Map([
+        ["900", makeGuild("900", "테스트 서버")],
+        ["901", makeGuild("901", "합방 서버")],
+        ["902", makeGuild("902", "다른 서버")],
+      ]),
+    },
+  };
+  await registerCommands(fakeClient, () => {}, { ENABLE_POV: "1", POV_GUILD_ID: "900,901" });
+  assert.deepEqual(sets.get("900"), ["하이라이트", "봇", "대시보드", "제보", "다른시점"]);
+  assert.deepEqual(sets.get("901"), ["하이라이트", "봇", "대시보드", "제보", "다른시점"]);
+  assert.deepEqual(sets.get("902"), ["하이라이트", "봇", "대시보드", "제보"]);
 });
 
 // ---- 라우터 ----

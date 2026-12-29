@@ -96,14 +96,24 @@ export function resolveMemberId(value) {
   return "";
 }
 
+/** POV_GUILD_ID 값을 서버 ID 목록으로 나눕니다(쉼표나 공백으로 여러 개). */
+export function povGuildIds(env) {
+  const raw = String((env && env.POV_GUILD_ID) || "");
+  return new Set(
+    raw
+      .split(/[\s,]+/)
+      .map((id) => id.trim())
+      .filter(Boolean)
+  );
+}
+
 /**
- * 이 서버에 등록할 명령 목록. ENABLE_POV=1 이고 POV_GUILD_ID 가 그 서버와 같을 때만
- * /다른시점 을 더합니다(전역 등록·다른 서버 등록 없음).
+ * 이 서버에 등록할 명령 목록. ENABLE_POV=1 이고 POV_GUILD_ID 목록에 그 서버가 있을 때만
+ * /다른시점 을 더합니다(전역 등록·목록에 없는 서버 등록 없음).
  */
 export function guildCommandDefinitions(guildId, env = process.env) {
   const base = commandDefinitions();
   if (!povEnabled(env)) return base;
-  const testGuildId = String((env && env.POV_GUILD_ID) || "").trim();
-  if (testGuildId && String(guildId || "") === testGuildId) return [...base, POV_COMMAND];
+  if (povGuildIds(env).has(String(guildId || "").trim())) return [...base, POV_COMMAND];
   return base;
 }
