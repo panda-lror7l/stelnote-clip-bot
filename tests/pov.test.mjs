@@ -29,6 +29,7 @@ import {
   shortName,
 } from "../src/pov/command.js";
 import {
+  ESTIMATED_NOTE,
   POV_MESSAGES,
   buildSharePayload,
   handlePovComponent,
@@ -229,13 +230,44 @@ test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 �
       assert.equal(typeof scene.title, "string");
       assert.ok(Number.isInteger(scene.delta));
     }
-    // 예상 시점(estimated)은 링크를 만들지 않는다
+    // 예상 시점(estimated)도 공개 영상이면 링크를 만들되 상태는 estimated 그대로
     const anyView = event.views[0];
     const shifted = computeShift({ event, sourceMember: event.views[1].member, sourceSec: event.views[1].anchor, targetMember: anyView.member });
     assert.equal(shifted.ok, true, `${event.eventId} 계산`);
     assert.equal(shifted.status, "estimated");
-    assert.equal(shifted.link, null, `${event.eventId} estimated 는 링크 없음`);
+    assert.equal(shifted.statusLabel, "예상 시점");
+    assert.equal(shifted.link, `https://chzzk.naver.com/video/${anyView.videoId}?currentTime=${shifted.targetSec}`);
   }
+});
+
+test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 모두 예상 시점(estimated)이고 예시 데이터가 섞이지 않는다", () => {
+  assert.equal(REAL_EVENTS.length, 190);
+  const years = REAL_EVENTS.reduce((acc, event) => {
+    const year = event.start.slice(0, 4);
+    acc[year] = (acc[year] || 0) + 1;
+    return acc;
+  }, {});
+  assert.deepEqual(years, { "2025": 62, "2026": 128 });
+  const statuses = new Set(REAL_EVENTS.flatMap((event) => event.views.map((view) => view.status)));
+  assert.deepEqual([...statuses], ["estimated"]);
+  assert.equal(REAL_EVENTS.reduce((sum, event) => sum + event.views.length, 0), 562, "멤버별 다시보기 562개");
+
+  const seenVideoIds = new Set();
+  for (const event of REAL_EVENTS) {
+    assert.equal(event.fixture === true, false, `${event.eventId} fixture 없음`);
+    for (const view of event.views) {
+      assert.equal(seenVideoIds.has(view.videoId), false, `다른 합방과 videoId 중복 ${view.videoId} (${event.eventId})`);
+      seenVideoIds.add(view.videoId);
+    }
+  }
+
+  const nine = REAL_EVENTS.find((event) => event.eventId === "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary");
+  assert.ok(nine, "9인 합방 등록");
+  assert.equal(nine.views.length, 9);
+  assert.equal(new Set(nine.views.map((view) => view.member)).size, 9);
+  const seven = REAL_EVENTS.find((event) => event.eventId === "2026-01-12-yuni-huya-hina-lize-shibuki-rin-riko");
+  assert.ok(seven, "7인 합방 등록");
+  assert.equal(seven.views.length, 7);
 });
 
 test("기능이 꺼져 있으면 예시 데이터가 설정돼 있어도 /다른시점 이 동작하지 않는다", async () => {
@@ -421,16 +453,29 @@ test("라우터 — handlePovInteraction 이 명령·버튼·입력 창을 종�
 
 test("날짜·시간 형식과 달력 날짜를 검증한다", () => {
   assert.equal(parseDate("2026.12.25").key, "2026.12.25");
+  assert.equal(parseDate("2026-12-25").key, "2026.12.25", "하이픈");
+  assert.equal(parseDate("2026/12/25").key, "2026.12.25", "슬래시");
+  assert.equal(parseDate("20261225").key, "2026.12.25", "붙여 쓰기");
+  assert.equal(parseDate("26.12.25").key, "2026.12.25", "두 자리 연도");
+  assert.equal(parseDate(" 2026.12.25 ").key, "2026.12.25", "양끝 공백");
+  assert.equal(parseDate(" 20261225 ").key, "2026.12.25");
   assert.equal(parseDate("2026.02.30"), null, "없는 날짜");
+  assert.equal(parseDate("2026-02-30"), null, "없는 날짜(하이픈)");
   assert.equal(parseDate("2026.13.01"), null);
-  assert.equal(parseDate("2026.2.5"), null);
-  assert.equal(parseDate("20261225"), null);
+  assert.equal(parseDate("20261301"), null);
+  assert.equal(parseDate("2026.2.5"), null, "한 자리 월·일은 받지 않는다");
+  assert.equal(parseDate("2026122"), null);
+  assert.equal(parseDate(""), null);
+  assert.equal(parseDate(null), null);
   assert.equal(parseTime("01:23:45"), 5025);
   assert.equal(parseTime("00:00:00"), 0);
   assert.equal(parseTime("23:59:59"), 86399);
   assert.equal(parseTime("01:60:00"), null);
   assert.equal(parseTime("24:00:00"), null);
+  assert.equal(parseTime("01:23:60"), null);
   assert.equal(parseTime("1:23:45"), null);
+  assert.equal(parseTime("01:23"), null);
+  assert.equal(parseTime("01:23:45:67"), null);
   assert.equal(formatTime(5025), "01:23:45");
 });
 
@@ -453,8 +498,11 @@ test("잘못된 날짜·시간이면 세션을 만들지 않고 본인에게만 
   assert.equal(replyOf(badDate).ephemeral, true);
   assert.equal(replyOf(badDate).content, POV_MESSAGES.BAD_DATE_CALENDAR);
 
-  const badFormat = await runCommand({ 날짜: "2026-12-25", 멤버: "tabi" }, sessions);
+  const badFormat = await runCommand({ 날짜: "2026.12", 멤버: "tabi" }, sessions);
   assert.equal(replyOf(badFormat).content, POV_MESSAGES.BAD_DATE_FORMAT);
+
+  const badCalendar = await runCommand({ 날짜: "2026-13-25", 멤버: "tabi" }, sessions);
+  assert.equal(replyOf(badCalendar).content, POV_MESSAGES.BAD_DATE_CALENDAR, "모양은 맞고 달력에 없는 날");
 
   const badTime = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:60:00" }, sessions);
   assert.equal(replyOf(badTime).content, POV_MESSAGES.BAD_TIME_RANGE);
@@ -742,7 +790,7 @@ test("경계 밖이면 '해당 구간 없음' 만 보여 주고 링크·공유 �
 
 // ---- 예외 처리: 비공개·삭제·미참여·분할 누락·보정 상태 ----
 
-test("예외 대상은 링크를 만들지 않는다 — 비공개·삭제·미참여·누락 구간·예상·보정 대기", () => {
+test("예외 대상은 링크를 만들지 않는다 — 비공개·삭제·미참여·누락 구간·보정 대기 (예상 시점은 링크 있음)", () => {
   const edge = eventOf("demo-edge");
 
   const normal = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "lize", part: 1 });
@@ -757,11 +805,42 @@ test("예외 대상은 링크를 만들지 않는다 — 비공개·삭제·미�
   assert.equal(priv.reason, "private");
   assert.equal(priv.link, null);
 
+  // 예상 시점(estimated)도 공개 영상이면 링크를 만든다
   const estimated = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "nana", part: 1 });
   assert.equal(estimated.status, "estimated");
   assert.equal(estimated.statusLabel, "예상 시점");
   assert.equal(estimated.targetSec, 800);
-  assert.equal(estimated.link, null);
+  assert.equal(estimated.link, "https://chzzk.naver.com/video/241?currentTime=800");
+  assert.equal(estimated.reason, null);
+
+  // 예상 시점이라도 비공개·삭제·보정 대기·영상 ID 없음이면 링크를 만들지 않는다
+  const combo = {
+    eventId: "test-combo",
+    title: "조회 조합",
+    start: "2026-12-25T20:00:00+09:00",
+    end: "2026-12-25T22:00:00+09:00",
+    views: [
+      { member: "tabi", videoId: "501", anchor: 0, duration: 3600, published: true, status: "verified" },
+      { member: "lize", videoId: "502", anchor: 0, duration: 3600, published: false, status: "estimated" },
+      { member: "nana", videoId: "503", anchor: 0, duration: 3600, published: true, status: "estimated", deleted: true },
+      { member: "rin", videoId: "504", anchor: 0, duration: 3600, published: true, status: "pending" },
+      { member: "riko", videoId: "", anchor: 0, duration: 3600, published: true, status: "estimated" },
+    ],
+  };
+  const estimatedPrivate = computeShift({ event: combo, sourceMember: "tabi", sourceSec: 100, targetMember: "lize" });
+  assert.equal(estimatedPrivate.status, "estimated");
+  assert.equal(estimatedPrivate.targetSec, 100);
+  assert.equal(estimatedPrivate.reason, "private");
+  assert.equal(estimatedPrivate.link, null);
+  const estimatedDeleted = computeShift({ event: combo, sourceMember: "tabi", sourceSec: 100, targetMember: "nana" });
+  assert.equal(estimatedDeleted.reason, "deleted");
+  assert.equal(estimatedDeleted.link, null);
+  const pendingWithId = computeShift({ event: combo, sourceMember: "tabi", sourceSec: 100, targetMember: "rin" });
+  assert.equal(pendingWithId.reason, "pending");
+  assert.equal(pendingWithId.link, null);
+  const noVideo = computeShift({ event: combo, sourceMember: "tabi", sourceSec: 100, targetMember: "riko" });
+  assert.equal(noVideo.reason, "no_video");
+  assert.equal(noVideo.link, null);
 
   const pending = computeShift({ event: edge, sourceMember: "tabi", sourceSec: 900, targetMember: "rin", part: 1 });
   assert.equal(pending.reason, "pending");
@@ -790,12 +869,11 @@ test("예외 대상은 링크를 만들지 않는다 — 비공개·삭제·미�
   assert.equal(part1.link, "https://chzzk.naver.com/video/261?currentTime=600");
 });
 
-test("결과 화면도 예외별 안내 문구만 바꾸고 링크·공유는 만들지 않는다", async () => {
+test("결과 화면 — 예외 대상은 링크·공유를 만들지 않고, 예상 시점은 링크와 안내 문구를 붙인다", async () => {
   const sessions = newSessions();
   for (const [target, pattern] of [
     ["hina", /삭제돼 링크를 만들지 않았어요/],
     ["mashiro", /비공개라 링크를 만들지 않았어요/],
-    ["nana", /예상 시점/],
     ["rin", /아직 보정 전이에요/],
     ["yuni", /참여하지 않았어요/],
   ]) {
@@ -806,11 +884,70 @@ test("결과 화면도 예외별 안내 문구만 바꾸고 링크·공유는 �
     assert.deepEqual(linkUrls(data), [], `${target} 링크 없음`);
     assert.equal(buttonsOf(data).some((button) => button.label === "채널에 공유"), false);
   }
+
+  // 예상 시점 — 링크 버튼에 '(예상)'을 붙이고 첫 프레임 기준 안내를 함께 보여 준다
   const estimated = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: "nana" }, sessions);
-  assert.match(textOf(replyOf(estimated)), /보정 상태: 예상 시점/);
-  assert.match(textOf(replyOf(estimated)), /나나 00:13:20/);
+  const estimatedData = replyOf(estimated);
+  assert.match(textOf(estimatedData), /보정 상태: 예상 시점/);
+  assert.match(textOf(estimatedData), /나나 00:13:20/);
+  assert.ok(textOf(estimatedData).includes(ESTIMATED_NOTE), "첫 프레임 기준 예상 시점 안내");
+  assert.deepEqual(linkUrls(estimatedData), ["https://chzzk.naver.com/video/441?currentTime=800"]);
+  const estimatedButton = buttonsOf(estimatedData).find((button) => button.style === 5);
+  assert.equal(estimatedButton.label, "나나 다시보기 (예상)");
+  assert.ok(buttonsOf(estimatedData).some((button) => button.label === "채널에 공유"), "예상 시점도 공유 가능");
+
   const pending = await runCommand({ 날짜: "2026.12.24", 멤버: "tabi", 시간: "00:15:00", 대상: "rin" }, sessions);
   assert.match(textOf(replyOf(pending)), /보정 상태: 보정 대기/);
+  assert.deepEqual(linkUrls(replyOf(pending)), []);
+});
+
+test("보정 완료(verified) 결과에는 예상 시점 안내를 붙이지 않는다", async () => {
+  const sessions = newSessions();
+  const verified = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+  const data = replyOf(verified);
+  assert.equal(textOf(data).includes(ESTIMATED_NOTE), false, "verified 는 안내 없음");
+  assert.match(textOf(data), /같은 장면을 찾았어요/);
+  assert.equal(buttonsOf(data).find((button) => button.style === 5).label, "리제 다시보기 열기");
+  assert.deepEqual(linkUrls(data), ["https://chzzk.naver.com/video/102?currentTime=4125"]);
+
+  const payload = buildSharePayload({ event: eventOf("demo-1225"), session: sessions.get(sessionIdOf(data, "back"), NOW) });
+  assert.equal(JSON.stringify(payload).includes(ESTIMATED_NOTE), false);
+  assert.match(payload.embeds[0].description, /같은 장면을 찾았어요/);
+});
+
+test("실제 합방(예상 시점) 결과 — 링크 버튼 '(예상)'·안내 문구·공유 메시지까지 같은 규칙", async () => {
+  const sessions = newSessions();
+  const nine = REAL.find((event) => event.eventId === "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary");
+  const tabi = nine.views.find((view) => view.member === "tabi");
+  const lize = nine.views.find((view) => view.member === "lize");
+  const sourceSec = tabi.anchor + 600;
+  const expectedTarget = lize.anchor + (sourceSec - tabi.anchor);
+
+  const result = await runCommand(
+    { 날짜: "2026.12.25", 멤버: "tabi", 시간: formatTime(sourceSec), 대상: "lize" },
+    sessions,
+    { loadEvents: () => REAL, env: { POV_FIXTURE: "0" } }
+  );
+  const data = replyOf(result);
+  const text = textOf(data);
+  assert.match(text, new RegExp(`타비 ${formatTime(sourceSec)} → 리제 ${formatTime(expectedTarget)}`));
+  assert.ok(text.includes(ESTIMATED_NOTE), "예상 시점 안내");
+  assert.match(text, /보정 상태: 예상 시점/);
+  assert.deepEqual(linkUrls(data), [`https://chzzk.naver.com/video/${lize.videoId}?currentTime=${expectedTarget}`]);
+  assert.equal(buttonsOf(data).find((button) => button.style === 5).label, "리제 다시보기 (예상)");
+
+  // 공유 메시지에도 예상 시점 안내가 함께 실린다
+  const sid = sessionIdOf(data, "back");
+  const channel = fakeChannel();
+  const shared = await runComponent(`pov:share:${sid}`, sessions, { channel, loadEvents: () => REAL, env: { POV_FIXTURE: "0" } });
+  assert.equal(replyOf(shared).content, POV_MESSAGES.SHARED);
+  assert.equal(channel.sent.length, 1);
+  const posted = channel.sent[0];
+  assert.ok(posted.embeds[0].description.includes(ESTIMATED_NOTE), "공유 메시지 안내");
+  assert.deepEqual(posted.components[0].components.map((button) => button.label), ["리제 다시보기 (예상)"]);
+  assert.deepEqual(posted.components[0].components.map((button) => button.url), [
+    `https://chzzk.naver.com/video/${lize.videoId}?currentTime=${expectedTarget}`,
+  ]);
 });
 
 test("분할 영상은 회차를 고르게 하고, 고른 회차 안에서만 계산한다", async () => {
@@ -867,14 +1004,23 @@ test("'전체 보기' 는 참여 멤버별 재생 시간·상태를 한 번에 �
   assert.match(text, /린 — 보정 대기/);
 
   const urls = linkUrls(updateOf(all));
-  assert.deepEqual(urls, ["https://chzzk.naver.com/video/411?currentTime=600"]);
+  assert.deepEqual(urls, [
+    "https://chzzk.naver.com/video/411?currentTime=600",
+    "https://chzzk.naver.com/video/441?currentTime=800",
+  ]);
+  assert.ok(textOf(updateOf(all)).includes(ESTIMATED_NOTE), "예상 시점이 섞여 있으면 안내를 붙인다");
+  const allLabels = buttonsOf(updateOf(all)).filter((button) => button.style === 5).map((button) => button.label);
+  assert.deepEqual(allLabels, ["리제 다시보기", "나나 다시보기 (예상)"]);
   assert.equal(sessions.get(sid, NOW).targetMember, "all");
 
   // 전체 보기에서도 10초 전은 전부 다시 계산
   const back = await runComponent(`pov:back:${sid}`, sessions);
   assert.match(textOf(updateOf(back)), /리제 — 00:09:50 \(보정 완료\)/);
   assert.match(textOf(updateOf(back)), /히나 — 00:11:30 \(삭제됨\)/);
-  assert.deepEqual(linkUrls(updateOf(back)), ["https://chzzk.naver.com/video/411?currentTime=590"]);
+  assert.deepEqual(linkUrls(updateOf(back)), [
+    "https://chzzk.naver.com/video/411?currentTime=590",
+    "https://chzzk.naver.com/video/441?currentTime=790",
+  ]);
 });
 
 // ---- 공유 ----
@@ -942,7 +1088,7 @@ test("공유가 막히면 결과는 그대로 두고 본인에게만 사유를 �
   );
 });
 
-test("공유 메시지에는 공개·검수 완료 링크만 실린다", () => {
+test("공유 메시지에는 공개된 다시보기 링크만 실리고, 예상 시점에는 첫 프레임 기준 안내가 붙는다", () => {
   const edge = eventOf("demo-edge");
   const payload = buildSharePayload({
     event: edge,
@@ -952,15 +1098,19 @@ test("공유 메시지에는 공개·검수 완료 링크만 실린다", () => {
   const text = JSON.stringify(payload);
   assert.equal(text.includes("231"), false, "비공개 영상 ID 없음");
   assert.equal(text.includes("221"), false, "삭제 영상 ID 없음");
-  assert.equal(text.includes("241"), false, "예상 시점 영상 ID 없음");
   assert.equal(text.includes("251"), false, "보정 대기 영상 ID 없음");
-  assert.match(payload.description || payload.embeds[0].description, /리제 — 00:10:00/);
+  assert.equal(text.includes("https://chzzk.naver.com/video/241?currentTime=800"), true, "예상 시점 링크는 실린다");
+  assert.match(payload.embeds[0].description, /리제 — 00:10:00/);
+  assert.match(payload.embeds[0].description, /나나 — 00:13:20 \(예상 시점\)/);
+  assert.ok(payload.embeds[0].description.includes(ESTIMATED_NOTE), "예상 시점 안내");
+  const postedButtons = payload.components.flatMap((row) => row.components);
+  assert.deepEqual(postedButtons.map((button) => button.label), ["리제 다시보기", "리코 다시보기", "나나 다시보기 (예상)"]);
 
-  // 전체 보기도 공개·검수 완료만 실린다
+  // 전체 보기도 공개된 링크만 실린다 (검수 완료 + 예상 시점)
   const all = computeAllTargets({ event: edge, sourceMember: "tabi", sourceSec: 900, part: 1 });
   assert.deepEqual(
     all.filter((result) => result.link).map((result) => result.targetMember),
-    ["lize", "riko"]
+    ["lize", "riko", "nana"]
   );
 });
 
@@ -1119,4 +1269,271 @@ test("partsOf·상태 라벨 같은 순수 도우미가 그대로 동작한다",
   assert.equal(STATUS_LABELS.pending, "보정 대기");
   assert.equal(partsOf(null).length, 0);
   assert.equal(partsOf({ member: "lize", videoId: "102", anchor: 900, duration: 8100, published: true, status: "verified" })[0].part, 1);
+});
+
+// ---- 디스코드 상한·유연한 날짜·예시 데이터 격리·당일 여러 합방 ----
+
+/** 디스코드 메시지/컴포넌트 상한을 한 번에 검사합니다. */
+function assertDiscordLimits(payload, label = "payload") {
+  const data = payload || {};
+  if (data.content != null) assert.ok(String(data.content).length <= 2000, `${label} content 2000자`);
+  const embeds = data.embeds || [];
+  assert.ok(embeds.length <= 10, `${label} embed 10개`);
+  let embedTotal = 0;
+  for (const embed of embeds) {
+    if (embed.title != null) assert.ok(String(embed.title).length <= 256, `${label} embed title 256자`);
+    if (embed.description != null) assert.ok(String(embed.description).length <= 4096, `${label} embed description 4096자`);
+    const fields = embed.fields || [];
+    assert.ok(fields.length <= 25, `${label} embed field 25개`);
+    for (const field of fields) {
+      assert.ok(String(field.name || "").length > 0 && String(field.name).length <= 256, `${label} field name`);
+      assert.ok(String(field.value || "").length <= 1024, `${label} field value 1024자`);
+    }
+    if (embed.footer && embed.footer.text != null) assert.ok(String(embed.footer.text).length <= 2048, `${label} footer`);
+    embedTotal += String(embed.title || "").length + String(embed.description || "").length;
+    for (const field of fields) embedTotal += String(field.name || "").length + String(field.value || "").length;
+    if (embed.footer) embedTotal += String(embed.footer.text || "").length;
+  }
+  assert.ok(embedTotal <= 6000, `${label} embed 전체 6000자`);
+  const rows = data.components || [];
+  assert.ok(rows.length <= 5, `${label} ActionRow 5줄`);
+  for (const row of rows) {
+    assert.equal(row.type, 1, `${label} ActionRow 타입`);
+    const components = row.components || [];
+    assert.ok(components.length >= 1 && components.length <= 5, `${label} 한 줄에 1~5개`);
+    for (const component of components) {
+      if (component.type === 2) {
+        assert.ok(String(component.label || "").length > 0 && String(component.label).length <= 80, `${label} 버튼 label 80자: ${component.label}`);
+        if (component.custom_id) assert.ok(String(component.custom_id).length <= 100, `${label} custom_id 100자`);
+        if (component.style === 5) assert.match(String(component.url), /^https:\/\/chzzk\.naver\.com\/video\/\d+\?currentTime=\d+$/, `${label} 링크 URL`);
+      } else if (component.type === 3) {
+        assert.ok(String(component.custom_id || "").length <= 100);
+        assert.ok(String(component.placeholder || "").length <= 150);
+        const options = component.options || [];
+        assert.ok(options.length >= 1 && options.length <= 25, `${label} 선택 상자 25개`);
+        for (const option of options) {
+          assert.ok(String(option.label).length > 0 && String(option.label).length <= 100, `${label} option label 100자`);
+          assert.ok(String(option.value).length > 0 && String(option.value).length <= 100, `${label} option value 100자`);
+          if (option.description != null) assert.ok(String(option.description).length <= 100, `${label} option description 100자`);
+        }
+      }
+    }
+  }
+}
+
+test("9인 합방 — 명령부터 전체 보기·공유까지 디스코드 상한 안쪽으로 그려진다 (POV_FIXTURE=0 실데이터)", async () => {
+  const sessions = newSessions();
+  const realEnv = { POV_FIXTURE: "0" };
+  const nine = REAL.find((event) => event.eventId === "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary");
+  const tabi = nine.views.find((view) => view.member === "tabi");
+  const sourceSec = tabi.anchor + 600;
+
+  // 1) 장면 선택 화면
+  const picker = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi" }, sessions, { loadEvents: () => REAL, env: realEnv });
+  const pickerData = replyOf(picker);
+  assert.match(pickerData.content, /^어느 장면을 볼까요\?/);
+  assertDiscordLimits(pickerData, "9인 장면 선택");
+  const scene = buttonsOf(pickerData).find((button) => /^pov:scene:/.test(button.custom_id || ""));
+  assert.ok(scene);
+  const sid = scene.custom_id.split(":")[2];
+
+  // 2) 대상 선택 화면 — 남은 8명이 모두 options 에 들어간다
+  const toTarget = await runComponent(scene.custom_id, sessions, { loadEvents: () => REAL, env: realEnv });
+  const targetData = updateOf(toTarget);
+  assertDiscordLimits(targetData, "9인 대상 선택");
+  const targetSelect = selectsOf(targetData).find((select) => select.custom_id === `pov:target:${sid}`);
+  assert.equal(targetSelect.options.length, 8, "9인 합방 → 다른 멤버 8명");
+
+  // 3) 대상 한 명 결과
+  const single = await runComponent(`pov:target:${sid}`, sessions, { values: ["lize"], loadEvents: () => REAL, env: realEnv });
+  assertDiscordLimits(updateOf(single), "9인 단일 결과");
+  assert.deepEqual(linkUrls(updateOf(single)).length, 1);
+
+  // 4) 전체 보기 — 8개 링크 버튼이 한 줄 5개씩, 동작 버튼까지 5줄 안에 들어간다
+  const all = await runComponent(`pov:all:${sid}`, sessions, { loadEvents: () => REAL, env: realEnv });
+  const allData = updateOf(all);
+  assertDiscordLimits(allData, "9인 전체 보기");
+  assert.equal(linkUrls(allData).length, 8, "8명 모두 링크 버튼");
+  assert.equal(allData.components.length, 3, "링크 2줄 + 동작 1줄");
+  assert.equal(allData.components[0].components.length, 5);
+  assert.equal(allData.components[1].components.length, 3);
+  for (const line of allData.embeds[0].description.split("\n")) {
+    if (line.includes("—")) assert.match(line, /\(예상 시점\)$/, "모두 예상 시점으로 표시");
+  }
+  assert.ok(allData.embeds[0].description.includes(ESTIMATED_NOTE));
+
+  // 5) 공유 메시지 — 링크 8개를 줄당 5개씩
+  const channel = fakeChannel();
+  const shared = await runComponent(`pov:share:${sid}`, sessions, { channel, loadEvents: () => REAL, env: realEnv });
+  assert.equal(replyOf(shared).content, POV_MESSAGES.SHARED);
+  const posted = channel.sent[0];
+  assertDiscordLimits(posted, "9인 공유");
+  assert.equal(posted.components.length, 2);
+  assert.equal(posted.components.flatMap((row) => row.components).length, 8);
+  assert.ok(posted.embeds[0].description.includes(ESTIMATED_NOTE));
+});
+
+test("실제 합방 190건 모두 결과·전체 보기 페이로드가 디스코드 상한 안쪽이다", async () => {
+  const sessions = newSessions();
+  const realEnv = { POV_FIXTURE: "0" };
+  for (const event of REAL) {
+    const date = kstDateKey(event.start);
+    const source = event.views[0];
+    const sourceSec = source.anchor + 60;
+    if (sourceSec >= source.duration) continue;
+    const time = formatTime(sourceSec);
+    const base = await runCommand({ 날짜: date, 멤버: source.member, 시간: time }, sessions, {
+      loadEvents: () => [event],
+      env: realEnv,
+    });
+    const baseData = replyOf(base);
+    assertDiscordLimits(baseData, `${event.eventId} 대상 선택`);
+    const sid = sessionIdOf(baseData, "all");
+    assert.ok(sid, `${event.eventId} 대상 선택 세션`);
+
+    const all = await runComponent(`pov:all:${sid}`, sessions, { loadEvents: () => [event], env: realEnv });
+    const allData = updateOf(all);
+    assertDiscordLimits(allData, `${event.eventId} 전체 보기`);
+    assert.match(textOf(allData), /전체 보기/);
+
+    for (const target of event.views.slice(1)) {
+      const single = await runCommand({ 날짜: date, 멤버: source.member, 시간: time, 대상: target.member }, sessions, {
+        loadEvents: () => [event],
+        env: realEnv,
+      });
+      assertDiscordLimits(replyOf(single), `${event.eventId} ${target.member}`);
+    }
+  }
+});
+
+test("날짜 입력은 2026.12.25 · 2026-12-25 · 20261225 · 26.12.25 · 양끝 공백을 모두 받는다", async () => {
+  for (const raw of ["2026.12.25", "2026-12-25", "20261225", "26.12.25", " 2026.12.25 ", " 26.12.25 ", "2026/12/25"]) {
+    const sessions = newSessions();
+    const result = await runCommand({ 날짜: raw, 멤버: "tabi", 시간: "01:23:45", 대상: "lize" }, sessions);
+    const data = replyOf(result);
+    assert.match(data.content, /^타비 01:23:45 → 리제 01:08:45/, `${JSON.stringify(raw)}`);
+    assert.deepEqual(linkUrls(data), ["https://chzzk.naver.com/video/102?currentTime=4125"], raw);
+  }
+
+  // 명령 옵션 길이 제한도 8~12자로 넓혀 20261225·공백 포함 입력을 막지 않는다
+  const dateOption = POV_COMMAND.options.find((option) => option.name === "날짜");
+  assert.equal(dateOption.min_length, 8);
+  assert.equal(dateOption.max_length, 12);
+});
+
+test("시간 입력 — <a:NN:id> 애니메이션 이모지 토큰도 :NN: 로 되돌리고 범위 밖·형식 오류는 친절하게 안내한다", async () => {
+  assert.equal(normalizeTimeInput("01<a:22:1445450752121114725>32"), "01:22:32");
+  assert.equal(parseTime("01<a:22:1445450752121114725>32"), 4952);
+  assert.equal(parseTime("23<a:59:12345>59"), 86399);
+  assert.equal(parseTime("01<:22:123>60"), null, "초 범위");
+  assert.equal(parseTime("24<a:00:123>00"), null, "시 범위");
+
+  for (const raw of ["01:23:60", "24:00:00", "99:99:99"]) {
+    const sessions = newSessions();
+    const result = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: raw }, sessions);
+    assert.equal(replyOf(result).content, POV_MESSAGES.BAD_TIME_RANGE, raw);
+    assert.equal(sessions.size(), 0);
+  }
+  for (const raw of ["1:23:45", "01:23", "01:23:45:00", "공부", "01<a:smile:123>32"]) {
+    const sessions = newSessions();
+    const result = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: raw }, sessions);
+    assert.equal(replyOf(result).content, POV_MESSAGES.BAD_TIME_FORMAT, raw);
+    assert.equal(sessions.size(), 0);
+  }
+
+  const sessions = newSessions();
+  const good = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01<a:22:1445450752121114725>32", 대상: "lize" }, sessions);
+  assert.match(replyOf(good).content, /타비 01:22:32 → 리제 01:07:32/);
+  assert.deepEqual(linkUrls(replyOf(good)), ["https://chzzk.naver.com/video/102?currentTime=4052"]);
+});
+
+test("POV_FIXTURE=0 이면 실제 190건만 읽고 예시 합방은 어느 화면에도 새지 않는다", async () => {
+  const realOnly = loadPovEvents({ env: {} });
+  assert.equal(realOnly.length, 190);
+  assert.equal(realOnly.some((event) => isFixtureEvent(event)), false);
+  assert.equal(loadPovEvents({ env: { POV_FIXTURE: "0" } }).length, 190);
+  assert.equal(loadPovEvents({ env: { POV_FIXTURE: "1" } }).length, FIXTURE_EVENTS.length + 190);
+
+  // 예시 전용 날짜(2026.12.20)는 실데이터에서 빈 날이다
+  const sessions = newSessions();
+  const noDemo = await runCommand({ 날짜: "2026.12.20", 멤버: "tabi", 시간: "01:00:00" }, sessions, {
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "0" },
+  });
+  assert.equal(replyOf(noDemo).content, POV_MESSAGES.NO_EVENT);
+  assert.equal(sessions.size(), 0);
+
+  // 실데이터 2026.12.25 는 9인 합방 하나 → 합방 선택 없이 바로 장면 선택
+  const single = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi" }, sessions, {
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "0" },
+  });
+  assert.equal(selectsOf(replyOf(single)).some((select) => /^pov:event:/.test(select.custom_id)), false, "합방 선택 없음");
+  assert.match(replyOf(single).content, /^어느 장면을 볼까요\?/);
+  assert.equal(sessions.size(), 1);
+});
+
+test("같은 날 합방이 여러 개 — 2026.01.12(실데이터)와 2026.12.25(예시+실데이터)에서 합방을 고르게 한다", async () => {
+  // 실데이터: 자정을 넘긴 1/11 합방과 1/12 합방 두 개가 모두 유니·히나·리코를 포함
+  const sessions = newSessions();
+  const realPicker = await runCommand({ 날짜: "2026.01.12", 멤버: "yuni", 시간: "00:10:00" }, sessions, {
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "0" },
+  });
+  const realData = replyOf(realPicker);
+  assertDiscordLimits(realData, "2026.01.12 합방 선택");
+  const realSelect = selectsOf(realData).find((select) => /^pov:event:/.test(select.custom_id));
+  assert.ok(realSelect, "합방 선택 상자");
+  assert.deepEqual(realSelect.options.map((option) => option.value), [
+    "2026-01-11-yuni-hina-tabi-riko",
+    "2026-01-12-yuni-huya-hina-lize-shibuki-rin-riko",
+  ]);
+  assert.match(realSelect.options[1].label, /유니선배 3주년/);
+  const sid = realSelect.custom_id.split(":")[2];
+
+  const chosen = await runComponent(realSelect.custom_id, sessions, {
+    values: ["2026-01-12-yuni-huya-hina-lize-shibuki-rin-riko"],
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "0" },
+  });
+  const targetSelect = selectsOf(updateOf(chosen)).find((select) => select.custom_id === `pov:target:${sid}`);
+  assert.equal(targetSelect.options.length, 6, "7인 합방 → 다른 멤버 6명");
+
+  // 예시 모드: 같은 2026.12.25 에 예시 합방(demo-1225)과 실제 9인 합방이 함께 있어 고르게 한다
+  const fixtureSessions = newSessions();
+  const fixturePicker = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:00:00" }, fixtureSessions, {
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "1" },
+  });
+  const fixtureData = replyOf(fixturePicker);
+  assertDiscordLimits(fixtureData, "2026.12.25 합방 선택");
+  const fixtureSelect = selectsOf(fixtureData).find((select) => /^pov:event:/.test(select.custom_id));
+  assert.deepEqual(fixtureSelect.options.map((option) => option.value), [
+    "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary",
+    "demo-1225",
+  ], "시작 시각 순 — 실제 합방이 먼저, 예시가 뒤");
+  const fixtureSid = fixtureSelect.custom_id.split(":")[2];
+  const realChosen = await runComponent(fixtureSelect.custom_id, fixtureSessions, {
+    values: ["2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary"],
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "1" },
+  });
+  const realTargets = selectsOf(updateOf(realChosen)).find((select) => select.custom_id === `pov:target:${fixtureSid}`);
+  assert.equal(realTargets.options.length, 8, "실제 9인 합방 → 다른 멤버 8명");
+
+  // 예시 합방을 고르면 예시 데이터(demo-1225)의 대상 목록으로 이어진다
+  const demoPickSessions = newSessions();
+  const demoStart = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01:00:00" }, demoPickSessions, {
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "1" },
+  });
+  const demoPick = selectsOf(replyOf(demoStart)).find((select) => /^pov:event:/.test(select.custom_id));
+  const demoSid = demoPick.custom_id.split(":")[2];
+  const demoChosen = await runComponent(demoPick.custom_id, demoPickSessions, {
+    values: ["demo-1225"],
+    loadEvents: loadPovEvents,
+    env: { POV_FIXTURE: "1" },
+  });
+  const demoTargetSelect = selectsOf(updateOf(demoChosen)).find((select) => select.custom_id === `pov:target:${demoSid}`);
+  assert.deepEqual(demoTargetSelect.options.map((option) => option.value), ["lize"]);
 });

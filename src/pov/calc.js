@@ -13,19 +13,41 @@ export const CHZZK_VIDEO_BASE = "https://chzzk.naver.com/video/";
 
 const KST_OFFSET_MS = 9 * 3600 * 1000;
 
-/** `YYYY.MM.DD` — 형식과 실제 달력 날짜를 모두 확인합니다. 잘못되면 null. */
+// 날짜 입력으로 받는 모양 — 2026.12.25 / 2026-12-25 / 2026/12/25 / 26.12.25 / 20261225.
+const DATE_INPUT_PATTERNS = [
+  /^(\d{4})[.\-/](\d{2})[.\-/](\d{2})$/,
+  /^(\d{2})[.\-/](\d{2})[.\-/](\d{2})$/,
+  /^(\d{4})(\d{2})(\d{2})$/,
+];
+
+function readDateParts(text) {
+  const compact = text.match(DATE_INPUT_PATTERNS[2]);
+  if (compact) return { year: Number(compact[1]), month: Number(compact[2]), day: Number(compact[3]) };
+  const short = text.match(DATE_INPUT_PATTERNS[1]);
+  if (short) return { year: 2000 + Number(short[1]), month: Number(short[2]), day: Number(short[3]) };
+  const full = text.match(DATE_INPUT_PATTERNS[0]);
+  if (full) return { year: Number(full[1]), month: Number(full[2]), day: Number(full[3]) };
+  return null;
+}
+
+/** 입력한 글자가 날짜 모양에 맞는지(달력에 있는 날인지는 따로). */
+export function isDateInputFormat(value) {
+  return readDateParts(String(value == null ? "" : value).trim()) !== null;
+}
+
+/** 날짜 입력 — `2026.12.25`, `2026-12-25`, `2026/12/25`, `20261225`, `26.12.25` 를 받아
+ *  실제 달력 날짜인지까지 확인합니다. 잘못되면 null, 맞으면 `key: "YYYY.MM.DD"`. */
 export function parseDate(value) {
   const text = String(value == null ? "" : value).trim();
-  const match = text.match(/^(\d{4})\.(\d{2})\.(\d{2})$/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
+  const parts = readDateParts(text);
+  if (!parts) return null;
+  const { year, month, day } = parts;
   if (year < 2000 || year > 2100) return null;
   if (month < 1 || month > 12) return null;
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (day < 1 || day > lastDay) return null;
-  return { year, month, day, key: `${match[1]}.${match[2]}.${match[3]}` };
+  const pad = (number) => String(number).padStart(2, "0");
+  return { year, month, day, key: `${year}.${pad(month)}.${pad(day)}` };
 }
 
 // 디스코드는 서버에 숫자 이름 이모지(예: `22`)가 있으면 `01:22:32` 의 `:22:` 를 커스텀 이모지 토큰
@@ -164,7 +186,8 @@ export function buildChzzkLink(videoId, sec) {
 /**
  * 같은 장면을 대상 멤버의 시점으로 옮깁니다.
  * 같은 회차(part) 안에서만 계산하고, 범위를 벗어나면 targetSec 은 null 에 reason `out_of_range`.
- * 링크는 공개(published) + 검수 완료(verified) + 삭제 아님일 때만 만듭니다.
+ * 링크는 공개(published) + 삭제 아님 + 검수 완료(verified) 또는 예상 시점(estimated)일 때 만듭니다.
+ * (보정 대기 pending·비공개·삭제된 영상은 링크를 만들지 않습니다.)
  */
 export function computeShift({ event, sourceMember, sourceSec, targetMember, part: wantedPart = null }) {
   const base = {
@@ -225,10 +248,11 @@ export function computeShift({ event, sourceMember, sourceSec, targetMember, par
   };
   if (targetPart.deleted) return { ...computed, reason: "deleted" };
   if (!targetPart.published) return { ...computed, reason: "private" };
-  if (status !== "verified") return { ...computed, reason: status };
+  if (status === "pending") return { ...computed, reason: "pending" };
 
   const link = buildChzzkLink(targetPart.videoId, targetSec);
   if (!link) return { ...computed, reason: "no_video" };
+  // 예상 시점(estimated)도 링크를 만들되, 화면에서 "(예상)"·안내 문구로 구분합니다.
   return { ...computed, link };
 }
 

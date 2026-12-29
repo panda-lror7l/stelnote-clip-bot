@@ -1,6 +1,7 @@
 // /다른시점 명령 정의 — 전역 commandDefinitions() 에는 넣지 않고, POV_GUILD_ID 로 지정한
 // 테스트 서버에만 따로 붙입니다.
-//   /다른시점 날짜:YYYY.MM.DD 멤버:<기준 영상의 멤버> [시간:HH:MM:SS] [대상:<볼 멤버>]
+//   /다른시점 날짜:2026.12.25 멤버:<기준 영상의 멤버> [시간:HH:MM:SS] [대상:<볼 멤버>]
+//   날짜는 2026.12.25 / 2026-12-25 / 20261225 / 26.12.25 를 모두 받습니다.
 
 import { commandDefinitions } from "../commands.js";
 import { MEMBERS, colorInt } from "../members.js";
@@ -26,10 +27,10 @@ export const POV_COMMAND = {
     {
       type: 3,
       name: "날짜",
-      description: "합방 날짜 (한국 시간, YYYY.MM.DD)",
+      description: "합방 날짜 (한국 시간, 예: 2026.12.25 / 2026-12-25 / 20261225)",
       required: true,
-      min_length: 10,
-      max_length: 10,
+      min_length: 8,
+      max_length: 12,
     },
     {
       type: 3,
