@@ -28,9 +28,18 @@ export function parseDate(value) {
   return { year, month, day, key: `${match[1]}.${match[2]}.${match[3]}` };
 }
 
+// 디스코드는 서버에 숫자 이름 이모지(예: `22`)가 있으면 `01:22:32` 의 `:22:` 를 커스텀 이모지 토큰
+// `01<:22:1445450752121114725>32` 로 바꿔 보냅니다. 숫자 이름만 원래 `:NN:` 표기로 되돌립니다.
+const TIME_EMOJI_RE = /<a?:(\d{1,2}):\d+>/g;
+
+/** 시간 입력에 섞인 디스코드 숫자 이모지 토큰(`<:22:...>`)을 `:22:` 로 되돌립니다. */
+export function normalizeTimeInput(value) {
+  return String(value == null ? "" : value).replace(TIME_EMOJI_RE, ":$1:");
+}
+
 /** `HH:MM:SS` — 00~23시, 00~59분·초. 잘못되면 null, 맞으면 정수 초. */
 export function parseTime(value) {
-  const text = String(value == null ? "" : value).trim();
+  const text = normalizeTimeInput(value).trim();
   const match = text.match(/^(\d{2}):(\d{2}):(\d{2})$/);
   if (!match) return null;
   const hour = Number(match[1]);

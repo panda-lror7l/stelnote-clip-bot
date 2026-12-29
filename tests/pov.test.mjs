@@ -11,6 +11,7 @@ import {
   findEventsOnDate,
   formatTime,
   kstDateKey,
+  normalizeTimeInput,
   parseDate,
   parseTime,
   partsOf,
@@ -220,6 +221,8 @@ test("/다른시점 은 전역 commandDefinitions() 가 아니라 테스트 서�
   assert.equal(byName["날짜"].required, true);
   assert.equal(byName["멤버"].required, true);
   assert.equal(byName["시간"].required, false);
+  assert.equal(byName["시간"].min_length, 8);
+  assert.equal(byName["시간"].max_length, 64, "디스코드 이모지 토큰이 섞여 8자보다 길어져도 받는다");
   assert.equal(byName["대상"].required, false);
   assert.equal(byName["멤버"].choices.length, 15);
   assert.equal(byName["멤버"].choices.find((choice) => choice.value === "tabi").name, "아라하시 타비");
@@ -382,6 +385,17 @@ test("날짜·시간 형식과 달력 날짜를 검증한다", () => {
   assert.equal(parseTime("24:00:00"), null);
   assert.equal(parseTime("1:23:45"), null);
   assert.equal(formatTime(5025), "01:23:45");
+});
+
+test("디스코드 서버 이모지가 :22: 를 삼킨 시간 입력도 원래 시각으로 되돌려 읽는다", () => {
+  assert.equal(normalizeTimeInput("01<:22:1445450752121114725>32"), "01:22:32");
+  assert.equal(parseTime("01<:22:1445450752121114725>32"), 4952);
+  assert.equal(parseTime(" 01<:22:1445450752121114725>32 "), 4952, "양끝 공백 허용");
+  assert.equal(parseTime("00<:05:123456789012345678>09"), 309);
+  assert.equal(parseTime("<a:05:999999999999999999>12"), null, "HH:MM:SS 가 아닌 :05:12 는 거절");
+  assert.equal(parseTime("01<:smile:123>32"), null, "숫자가 아닌 이모지 이름은 거절");
+  assert.equal(parseTime("01<:22:123>60"), null, "초 범위 벗어남");
+  assert.equal(parseTime("24<:00:123>00"), null, "시 범위 벗어남");
   assert.equal(formatTime(0), "00:00:00");
   assert.equal(formatTime(-1), "--:--:--");
 });
@@ -400,6 +414,9 @@ test("잘못된 날짜·시간이면 세션을 만들지 않고 본인에게만 
 
   const badTimeFormat = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "1:23" }, sessions);
   assert.equal(replyOf(badTimeFormat).content, POV_MESSAGES.BAD_TIME_FORMAT);
+
+  const badEmoji = await runCommand({ 날짜: "2026.12.25", 멤버: "tabi", 시간: "01<:smile:123>32" }, sessions);
+  assert.equal(replyOf(badEmoji).content, POV_MESSAGES.BAD_TIME_FORMAT, "숫자 이름 이모지가 아니면 형식 오류");
 
   const unknown = await runCommand({ 날짜: "2026.12.25", 멤버: "nobody" }, sessions);
   assert.equal(replyOf(unknown).content, POV_MESSAGES.UNKNOWN_MEMBER);
@@ -579,7 +596,7 @@ test("[시간 입력] 버튼은 바로 입력 창을 열고, 제출하면 검증
   assert.equal(input.custom_id, "시간");
   assert.match(input.label, /HH:MM:SS/);
   assert.equal(input.min_length, 8);
-  assert.equal(input.max_length, 8);
+  assert.equal(input.max_length, 64, "디스코드 이모지 토큰이 섞여 길어져도 받는다");
 
   const bad = await runModal(`pov:time_modal:${sid}`, "01:60:00", sessions);
   assert.equal(replyOf(bad).ephemeral, true);
@@ -589,6 +606,22 @@ test("[시간 입력] 버튼은 바로 입력 창을 열고, 제출하면 검증
   const good = await runModal(`pov:time_modal:${sid}`, "01:23:45", sessions);
   assert.match(textOf(updateOf(good)), /타비 01:23:45 → 리제 01:08:45/);
   assert.deepEqual(linkUrls(updateOf(good)), ["https://chzzk.naver.com/video/102?currentTime=4125"]);
+
+  // 디스코드가 `:22:` 를 서버 이모지로 바꿔 보낸 값을 입력 창에 넣어도 같은 결과
+  const emojiModal = await runModal(`pov:time_modal:${sid}`, "01<:22:1445450752121114725>32", sessions);
+  assert.match(textOf(updateOf(emojiModal)), /타비 01:22:32 → 리제 01:07:32/);
+  assert.deepEqual(linkUrls(updateOf(emojiModal)), ["https://chzzk.naver.com/video/102?currentTime=4052"]);
+});
+
+test("서버 이모지에 :22: 가 먹힌 시간으로 /다른시점 을 실행해도 결과를 돌려준다", async () => {
+  const sessions = newSessions();
+  const emojiTime = await runCommand(
+    { 날짜: "2026.12.25", 멤버: "tabi", 시간: "01<:22:1445450752121114725>32", 대상: "lize" },
+    sessions
+  );
+  assert.match(textOf(replyOf(emojiTime)), /타비 01:22:32 → 리제 01:07:32/);
+  assert.deepEqual(linkUrls(replyOf(emojiTime)), ["https://chzzk.naver.com/video/102?currentTime=4052"]);
+  assert.equal(sessions.size(), 1);
 });
 
 test("같은 날 합방이 여러 개면 먼저 제목·날짜·시각·참가자로 고르게 한다", async () => {

@@ -44,7 +44,8 @@ export const POV_COMMAND = {
       description: "기준 영상의 재생 시간 (HH:MM:SS, 비우면 주요 장면에서 골라요)",
       required: false,
       min_length: 8,
-      max_length: 8,
+      // 디스코드가 `01:22:32` 의 `:22:` 를 서버 이모지 토큰으로 바꿔 보내도(25자~) 받도록 넉넉히 둡니다.
+      max_length: 64,
     },
     {
       type: 3,

@@ -19,6 +19,7 @@ import {
   findEventsForMemberOnDate,
   findView,
   formatTime,
+  normalizeTimeInput,
   parseDate,
   parseTime,
   partsOf,
@@ -129,7 +130,7 @@ function dateErrorMessage(raw) {
 }
 
 function timeErrorMessage(raw) {
-  if (!/^\d{2}:\d{2}:\d{2}$/.test(String(raw || "").trim())) return POV_MESSAGES.BAD_TIME_FORMAT;
+  if (!/^\d{2}:\d{2}:\d{2}$/.test(normalizeTimeInput(raw).trim())) return POV_MESSAGES.BAD_TIME_FORMAT;
   return POV_MESSAGES.BAD_TIME_RANGE;
 }
 
@@ -188,7 +189,8 @@ export function timeModal(sessionId) {
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setMinLength(8)
-    .setMaxLength(8)
+    // 디스코드가 `:22:` 를 서버 이모지 토큰으로 바꿔 넣어도 받도록 넉넉히 둡니다.
+    .setMaxLength(64)
     .setPlaceholder("예) 01:23:45");
   return new ModalBuilder()
     .setCustomId(`pov:time_modal:${sessionId}`)
