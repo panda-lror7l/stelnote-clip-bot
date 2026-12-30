@@ -1,0 +1,40 @@
+name: 다른시점 합성 검증
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pov-audio-offline
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 의존성 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install -r tools/pov-sync/requirements-dev.txt
+          npm ci --ignore-scripts
+      - name: 봇 동작과 합방 목록 검사
+        run: node --test tests/pov.test.mjs tools/pov-sync/tests/pov-data.test.mjs
+      - name: 합성 측정과 비용 계산
+        working-directory: tools/pov-sync
+        run: |
+          python -m pytest -q
+          python modal_sync_pov.py --plan

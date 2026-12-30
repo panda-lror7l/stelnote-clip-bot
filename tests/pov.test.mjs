@@ -200,7 +200,7 @@ test("예시 합방은 POV_FIXTURE=1 일 때만 읽히고, 실제 목록에는 d
   assert.deepEqual(mixed.map((event) => event.eventId), ["real-1"]);
 });
 
-test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 예상 시점(estimated)이다", () => {
+test("실제 등록 합방(2025-01-01~)은 형식·범위와 공개 링크 상태를 지킨다", () => {
   assert.ok(REAL_EVENTS.length >= 100, `실제 합방 ${REAL_EVENTS.length}건`);
   const ids = new Set();
   for (const event of REAL_EVENTS) {
@@ -224,23 +224,23 @@ test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 �
       assert.ok(Number.isInteger(view.duration) && view.duration > 0, `${event.eventId} duration`);
       assert.ok(Number.isInteger(view.anchor) && view.anchor >= 0 && view.anchor < view.duration, `${event.eventId} anchor 범위`);
       assert.equal(view.published, true, `${event.eventId} 공개 영상`);
-      assert.equal(view.status, "estimated", `${event.eventId} 는 첫 프레임 기준 예상 시점만 등록`);
+      assert.ok(["estimated", "verified"].includes(view.status), `${event.eventId} 공개 시점 상태`);
     }
     for (const scene of event.scenes || []) {
       assert.equal(typeof scene.title, "string");
       assert.ok(Number.isInteger(scene.delta));
     }
-    // 예상 시점(estimated)도 공개 영상이면 링크를 만들되 상태는 estimated 그대로
+    // 대상 영상의 보정 상태와 동일한 라벨을 표시한다.
     const anyView = event.views[0];
     const shifted = computeShift({ event, sourceMember: event.views[1].member, sourceSec: event.views[1].anchor, targetMember: anyView.member });
     assert.equal(shifted.ok, true, `${event.eventId} 계산`);
-    assert.equal(shifted.status, "estimated");
-    assert.equal(shifted.statusLabel, "예상 시점");
+    assert.equal(shifted.status, anyView.status);
+    assert.equal(shifted.statusLabel, anyView.status === "verified" ? "보정 완료" : "예상 시점");
     assert.equal(shifted.link, `https://chzzk.naver.com/video/${anyView.videoId}?currentTime=${shifted.targetSec}`);
   }
 });
 
-test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 모두 예상 시점(estimated)이고 예시 데이터가 섞이지 않는다", () => {
+test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 예시 데이터가 섞이지 않는다", () => {
   assert.equal(REAL_EVENTS.length, 190);
   const years = REAL_EVENTS.reduce((acc, event) => {
     const year = event.start.slice(0, 4);
@@ -249,7 +249,7 @@ test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 모두 예상 
   }, {});
   assert.deepEqual(years, { "2025": 62, "2026": 128 });
   const statuses = new Set(REAL_EVENTS.flatMap((event) => event.views.map((view) => view.status)));
-  assert.deepEqual([...statuses], ["estimated"]);
+  assert.ok([...statuses].every((status) => status === "estimated" || status === "verified"));
   assert.equal(REAL_EVENTS.reduce((sum, event) => sum + event.views.length, 0), 562, "멤버별 다시보기 562개");
 
   const seenVideoIds = new Set();
@@ -917,7 +917,10 @@ test("보정 완료(verified) 결과에는 예상 시점 안내를 붙이지 않
 
 test("실제 합방(예상 시점) 결과 — 링크 버튼 '(예상)'·안내 문구·공유 메시지까지 같은 규칙", async () => {
   const sessions = newSessions();
-  const nine = REAL.find((event) => event.eventId === "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary");
+  // 실제 목록이 보정된 뒤에도 예상 시점 안내를 별도로 검사한다.
+  const estimated = structuredClone(REAL);
+  const nine = estimated.find((event) => event.eventId === "2026-12-25-lize-tabi-shibuki-rin-nana-riko-toa-rang-mary");
+  for (const view of nine.views) view.status = "estimated";
   const tabi = nine.views.find((view) => view.member === "tabi");
   const lize = nine.views.find((view) => view.member === "lize");
   const sourceSec = tabi.anchor + 600;
@@ -926,7 +929,7 @@ test("실제 합방(예상 시점) 결과 — 링크 버튼 '(예상)'·안내 �
   const result = await runCommand(
     { 날짜: "2026.12.25", 멤버: "tabi", 시간: formatTime(sourceSec), 대상: "lize" },
     sessions,
-    { loadEvents: () => REAL, env: { POV_FIXTURE: "0" } }
+    { loadEvents: () => estimated, env: { POV_FIXTURE: "0" } }
   );
   const data = replyOf(result);
   const text = textOf(data);
@@ -939,7 +942,7 @@ test("실제 합방(예상 시점) 결과 — 링크 버튼 '(예상)'·안내 �
   // 공유 메시지에도 예상 시점 안내가 함께 실린다
   const sid = sessionIdOf(data, "back");
   const channel = fakeChannel();
-  const shared = await runComponent(`pov:share:${sid}`, sessions, { channel, loadEvents: () => REAL, env: { POV_FIXTURE: "0" } });
+  const shared = await runComponent(`pov:share:${sid}`, sessions, { channel, loadEvents: () => estimated, env: { POV_FIXTURE: "0" } });
   assert.equal(replyOf(shared).content, POV_MESSAGES.SHARED);
   assert.equal(channel.sent.length, 1);
   const posted = channel.sent[0];
@@ -1357,10 +1360,15 @@ test("9인 합방 — 명령부터 전체 보기·공유까지 디스코드 상�
   assert.equal(allData.components.length, 3, "링크 2줄 + 동작 1줄");
   assert.equal(allData.components[0].components.length, 5);
   assert.equal(allData.components[1].components.length, 3);
-  for (const line of allData.embeds[0].description.split("\n")) {
-    if (line.includes("—")) assert.match(line, /\(예상 시점\)$/, "모두 예상 시점으로 표시");
+  const targets = nine.views.filter((view) => view.member !== "tabi");
+  const lines = allData.embeds[0].description.split("\n").filter((line) => line.includes("—"));
+  assert.equal(lines.length, targets.length);
+  for (const view of targets) {
+    const line = lines.find((text) => text.startsWith(`${shortName(view.member)} — `));
+    assert.ok(line?.endsWith(`(${STATUS_LABELS[view.status]})`), view.member);
   }
-  assert.ok(allData.embeds[0].description.includes(ESTIMATED_NOTE));
+  const hasEstimated = targets.some((view) => view.status === "estimated");
+  assert.equal(allData.embeds[0].description.includes(ESTIMATED_NOTE), hasEstimated);
 
   // 5) 공유 메시지 — 링크 8개를 줄당 5개씩
   const channel = fakeChannel();
@@ -1370,7 +1378,7 @@ test("9인 합방 — 명령부터 전체 보기·공유까지 디스코드 상�
   assertDiscordLimits(posted, "9인 공유");
   assert.equal(posted.components.length, 2);
   assert.equal(posted.components.flatMap((row) => row.components).length, 8);
-  assert.ok(posted.embeds[0].description.includes(ESTIMATED_NOTE));
+  assert.equal(posted.embeds[0].description.includes(ESTIMATED_NOTE), hasEstimated);
 });
 
 test("실제 합방 190건 모두 결과·전체 보기 페이로드가 디스코드 상한 안쪽이다", async () => {

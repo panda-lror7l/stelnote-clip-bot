@@ -1,0 +1,22 @@
+{
+  "rate": 8000,
+  "window": 120,
+  "radius": 180,
+  "windows": 3,
+  "min_votes": 3,
+  "hop_ms": 20,
+  "low_hz": 150,
+  "high_hz": 3400,
+  "gate_db": -48.0,
+  "active": 0.15,
+  "min_psr": 1.6,
+  "min_snr": 12.0,
+  "min_margin": 0.35,
+  "min_ncc": 0.055,
+  "feature_corr": 0.2,
+  "max_spread": 0.35,
+  "max_mad": 0.15,
+  "threshold": 0.88,
+  "timeout": 240,
+  "pause": 0.5
+}
