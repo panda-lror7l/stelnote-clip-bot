@@ -1,0 +1,2 @@
+// 합성 잡음 시험
+export default [{"eventId": "offline-demo", "title": "로컬 잡음 시험", "start": "2026-01-01T00:00:00+09:00", "end": "2026-01-01T00:08:00+09:00", "views": [{"member": "tabi", "videoId": "900000000000", "duration": 480, "anchor": 0, "status": "estimated", "published": true}, {"member": "lize", "videoId": "900000000001", "duration": 480, "anchor": 4, "status": "estimated", "published": true}], "scenes": [{"title": "테스트", "delta": 10}]}];

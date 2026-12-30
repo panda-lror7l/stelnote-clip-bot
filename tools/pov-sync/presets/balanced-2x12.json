@@ -1,0 +1,9 @@
+{
+  "window": 60,
+  "radius": 60,
+  "windows": 12,
+  "min_votes": 2,
+  "max_spread": 0.9,
+  "max_mad": 0.35,
+  "threshold": 0.84
+}

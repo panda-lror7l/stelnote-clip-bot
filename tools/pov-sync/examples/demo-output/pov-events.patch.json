@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "sourceSha256": "bf60a014c86e6168e2adf456e4ee97e761050c21262cd0e4abd559778a54b97a",
+  "mode": "local",
+  "config": {
+    "rate": 8000,
+    "window": 60,
+    "radius": 45,
+    "windows": 3,
+    "min_votes": 3,
+    "hop_ms": 20,
+    "low_hz": 150,
+    "high_hz": 3400,
+    "gate_db": -48.0,
+    "active": 0.15,
+    "min_psr": 1.6,
+    "min_snr": 12.0,
+    "min_margin": 0.35,
+    "min_ncc": 0.055,
+    "feature_corr": 0.2,
+    "max_spread": 0.35,
+    "max_mad": 0.15,
+    "threshold": 0.88,
+    "timeout": 240,
+    "pause": 0.5
+  },
+  "generatedAt": "2026-12-30T23:29:48.148872+00:00",
+  "summary": {
+    "events": 1,
+    "verified": 1,
+    "skipped": 0,
+    "views": 2,
+    "promotedViews": 2,
+    "unchangedViews": 0,
+    "changedAnchors": 1,
+    "maxAbsShift": 37,
+    "sumAbsShift": 37,
+    "reasons": {}
+  },
+  "changes": [
+    {
+      "eventId": "offline-demo",
+      "before": {
+        "views": [
+          {
+            "member": "tabi",
+            "videoId": "900000000000",
+            "duration": 480,
+            "anchor": 0,
+            "status": "estimated",
+            "published": true
+          },
+          {
+            "member": "lize",
+            "videoId": "900000000001",
+            "duration": 480,
+            "anchor": 4,
+            "status": "estimated",
+            "published": true
+          }
+        ],
+        "scenes": [
+          {
+            "title": "테스트",
+            "delta": 10
+          }
+        ]
+      },
+      "after": {
+        "views": [
+          {
+            "member": "tabi",
+            "videoId": "900000000000",
+            "duration": 480,
+            "anchor": 0,
+            "status": "verified",
+            "published": true
+          },
+          {
+            "member": "lize",
+            "videoId": "900000000001",
+            "duration": 480,
+            "anchor": 41,
+            "status": "verified",
+            "published": true
+          }
+        ],
+        "scenes": [
+          {
+            "title": "테스트",
+            "delta": 10
+          }
+        ]
+      },
+      "confidence": 1.0,
+      "reasons": []
+    }
+  ]
+}
