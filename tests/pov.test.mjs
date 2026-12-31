@@ -200,7 +200,7 @@ test("예시 합방은 POV_FIXTURE=1 일 때만 읽히고, 실제 목록에는 d
   assert.deepEqual(mixed.map((event) => event.eventId), ["real-1"]);
 });
 
-test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 예상 시점(estimated)이다", () => {
+test("실제 등록 합방(2025-01-01~)은 형식·범위와 공개 링크 상태를 지킨다", () => {
   assert.ok(REAL_EVENTS.length >= 100, `실제 합방 ${REAL_EVENTS.length}건`);
   const ids = new Set();
   for (const event of REAL_EVENTS) {
@@ -224,23 +224,23 @@ test("실제 등록 합방(2025-01-01~)은 형식·범위를 지키고 모두 �
       assert.ok(Number.isInteger(view.duration) && view.duration > 0, `${event.eventId} duration`);
       assert.ok(Number.isInteger(view.anchor) && view.anchor >= 0 && view.anchor < view.duration, `${event.eventId} anchor 범위`);
       assert.equal(view.published, true, `${event.eventId} 공개 영상`);
-      assert.equal(view.status, "estimated", `${event.eventId} 는 첫 프레임 기준 예상 시점만 등록`);
+      assert.ok(["estimated", "verified"].includes(view.status), `${event.eventId} 공개 시점 상태`);
     }
     for (const scene of event.scenes || []) {
       assert.equal(typeof scene.title, "string");
       assert.ok(Number.isInteger(scene.delta));
     }
-    // 예상 시점(estimated)도 공개 영상이면 링크를 만들되 상태는 estimated 그대로
+    // 대상 영상의 보정 상태와 동일한 라벨을 표시한다.
     const anyView = event.views[0];
     const shifted = computeShift({ event, sourceMember: event.views[1].member, sourceSec: event.views[1].anchor, targetMember: anyView.member });
     assert.equal(shifted.ok, true, `${event.eventId} 계산`);
-    assert.equal(shifted.status, "estimated");
-    assert.equal(shifted.statusLabel, "예상 시점");
+    assert.equal(shifted.status, anyView.status);
+    assert.equal(shifted.statusLabel, anyView.status === "verified" ? "보정 완료" : "예상 시점");
     assert.equal(shifted.link, `https://chzzk.naver.com/video/${anyView.videoId}?currentTime=${shifted.targetSec}`);
   }
 });
 
-test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 모두 예상 시점(estimated)이고 예시 데이터가 섞이지 않는다", () => {
+test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 예시 데이터가 섞이지 않는다", () => {
   assert.equal(REAL_EVENTS.length, 190);
   const years = REAL_EVENTS.reduce((acc, event) => {
     const year = event.start.slice(0, 4);
@@ -249,7 +249,7 @@ test("실제 등록 합방 수 — 2025년 62건·2026년 128건, 모두 예상 
   }, {});
   assert.deepEqual(years, { "2025": 62, "2026": 128 });
   const statuses = new Set(REAL_EVENTS.flatMap((event) => event.views.map((view) => view.status)));
-  assert.deepEqual([...statuses], ["estimated"]);
+  assert.ok([...statuses].every((status) => status === "estimated" || status === "verified"));
   assert.equal(REAL_EVENTS.reduce((sum, event) => sum + event.views.length, 0), 562, "멤버별 다시보기 562개");
 
   const seenVideoIds = new Set();
